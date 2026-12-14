@@ -33,12 +33,12 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
 
     private var ticker: Job? = null
 
-    fun onPermissionResult(isGranted: Boolean) {
-        _uiState.update { it.copy(isCameraPermissionGranted = isGranted) }
-    }
-
     fun setScreenDimensions(width: Float, height: Float) {
-        session.setScreenSize(width, height)
+        if (session.setScreenSize(width, height)) {
+            // The calibration was fitted for the old size.
+            stopTicker()
+            apply(session.state)
+        }
     }
 
     fun startCalibration() {
@@ -51,6 +51,10 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
         apply(session.stop())
     }
 
+    fun onCameraReady() {
+        apply(session.onCameraReady())
+    }
+
     fun onGazeSample(sample: GazeSample?) {
         apply(session.onSample(sample, clock()))
     }
@@ -58,10 +62,6 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
     fun onEngineError(message: String) {
         stopTicker()
         apply(session.fail(message))
-    }
-
-    fun retry() {
-        if (_uiState.value.isCameraPermissionGranted) startCalibration()
     }
 
     private fun startTicker() {
@@ -88,7 +88,6 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
             calibrationStep = state.calibrationStep,
             gazeX = state.pointerX,
             gazeY = state.pointerY,
-            isCameraPermissionGranted = _uiState.value.isCameraPermissionGranted,
             logMessage = state.message,
             calibrationError = state.calibrationError
         )

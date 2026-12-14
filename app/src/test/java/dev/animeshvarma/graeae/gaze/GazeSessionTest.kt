@@ -31,6 +31,7 @@ class GazeSessionTest {
 
     private fun calibrate(session: GazeSession, startMs: Long = 0L): Long {
         session.start()
+        session.onCameraReady()
         var t = startMs
         t = feedPoint(session, 0.1f * width, 0.1f * height, t)
         assertEquals(CalibrationStep.TOP_RIGHT, session.state.calibrationStep)
@@ -45,19 +46,55 @@ class GazeSessionTest {
     }
 
     @Test
-    fun `start enters calibration at the first point`() {
+    fun `start waits for the camera before entering calibration`() {
         val session = newSession()
-        val state = session.start()
-        assertEquals(TrackingStatus.CALIBRATING, state.status)
-        assertEquals(CalibrationStep.TOP_LEFT, state.calibrationStep)
-        assertEquals(0f, state.progress, 0.001f)
-        assertNull(state.pointerX)
+        val started = session.start()
+        assertEquals(TrackingStatus.INITIALIZING, started.status)
+        assertTrue(started.message.contains("Starting camera"))
+        assertEquals(0f, started.progress, 0.001f)
+        assertNull(started.pointerX)
+
+        val ready = session.onCameraReady()
+        assertEquals(TrackingStatus.CALIBRATING, ready.status)
+        assertEquals(CalibrationStep.TOP_LEFT, ready.calibrationStep)
+        assertEquals(0f, ready.progress, 0.001f)
+    }
+
+    @Test
+    fun `samples before the camera is ready are ignored`() {
+        val session = newSession()
+        session.start()
+        repeat(60) { session.onSample(GazeSample(0.6f, 0.4f), it * 33L) }
+        assertEquals(TrackingStatus.INITIALIZING, session.state.status)
+        assertEquals(0f, session.state.progress, 0.001f)
+        assertNull(session.state.pointerX)
+    }
+
+    @Test
+    fun `a bind failure during initializing goes straight to error`() {
+        val session = newSession()
+        session.start()
+        val failed = session.fail("Front camera is not available")
+        assertEquals(TrackingStatus.ERROR, failed.status)
+        assertEquals("Front camera is not available", failed.message)
+        // A late ready signal must not move an errored session into calibration.
+        assertEquals(TrackingStatus.ERROR, session.onCameraReady().status)
+    }
+
+    @Test
+    fun `stop during initializing returns to idle`() {
+        val session = newSession()
+        session.start()
+        val stopped = session.stop()
+        assertEquals(TrackingStatus.IDLE, stopped.status)
+        assertNull(stopped.pointerX)
     }
 
     @Test
     fun `progress advances only on valid samples after the discard window`() {
         val session = newSession()
         session.start()
+        session.onCameraReady()
         // No face or closed eyes do not count.
         repeat(20) { session.onSample(null, it * 33L) }
         repeat(20) { session.onSample(GazeSample(0.5f, 0.5f, eyesOpen = false), it * 33L) }
@@ -109,6 +146,7 @@ class GazeSessionTest {
     fun `bad calibration restarts with a visible reason`() {
         val session = newSession()
         session.start()
+        session.onCameraReady()
         var t = 0L
         // Identical features at every target: no eye movement.
         repeat(5) {
@@ -155,16 +193,27 @@ class GazeSessionTest {
     }
 
     @Test
-    fun `tick hides the pointer when frames stop arriving`() {
+    fun `tick hides the pointer when frames stop and later reports no camera frames`() {
         val session = newSession()
         val t = calibrate(session)
         val (gx, gy) = featureForScreen(540f, 1200f)
         session.onSample(GazeSample(gx, gy), t)
         assertEquals(TrackingStatus.TRACKING, session.onTick(t + 200).status)
+
+        // 100 ms ticker: first the face is declared lost, then the source is declared stale.
+        val lost = session.onTick(t + 400)
+        assertEquals(TrackingStatus.FACE_LOST, lost.status)
+        assertNull(lost.pointerX)
+        assertTrue(lost.message.contains("Face not found"))
+
         val stale = session.onTick(t + 700)
         assertEquals(TrackingStatus.FACE_LOST, stale.status)
         assertNull(stale.pointerX)
-        assertTrue(stale.message.contains("no camera frames"))
+        assertTrue("message=${stale.message}", stale.message.contains("no camera frames"))
+
+        // A late null sample must not rewrite the stale message.
+        val lateSample = session.onSample(null, t + 800)
+        assertTrue(lateSample.message.contains("no camera frames"))
     }
 
     @Test
@@ -183,6 +232,56 @@ class GazeSessionTest {
         assertEquals(TrackingStatus.FACE_LOST, stillClosed.status)
         assertNull(stillClosed.pointerX)
         assertTrue(stillClosed.message.contains("Eyes not visible"))
+    }
+
+    @Test
+    fun `retry clears the previous calibration error and shows guidance again`() {
+        val session = newSession()
+        session.start()
+        session.onCameraReady()
+        var t = 0L
+        // Identical features at all five targets: forced "not enough eye movement" failure.
+        repeat(5) {
+            repeat(40) {
+                session.onSample(GazeSample(0.5f, 0.5f), t)
+                t += 33
+            }
+        }
+        assertNotNull(session.state.calibrationError)
+        assertEquals(CalibrationStep.TOP_LEFT, session.state.calibrationStep)
+
+        // First valid retry sample: the error is cleared before the point is captured.
+        session.onSample(GazeSample(0.6f, 0.4f), t)
+        assertNull(session.state.calibrationError)
+        assertTrue(session.state.message.contains("Look at the dot"))
+
+        // One full retry point advances to TOP_RIGHT with guidance, not the old failure.
+        t = feedPoint(session, 0.1f * width, 0.1f * height, t)
+        assertEquals(CalibrationStep.TOP_RIGHT, session.state.calibrationStep)
+        assertNull(session.state.calibrationError)
+        assertTrue(session.state.message.contains("Look at the dot and hold your gaze"))
+    }
+
+    @Test
+    fun `a screen size change mid-session invalidates calibration`() {
+        val session = newSession()
+        calibrate(session)
+        assertEquals(TrackingStatus.TRACKING, session.state.status)
+
+        val changed = session.setScreenSize(720f, 1280f)
+        assertTrue(changed)
+        assertEquals(TrackingStatus.IDLE, session.state.status)
+        assertNull(session.state.pointerX)
+        assertTrue(session.state.message.contains("calibrate again"))
+
+        // Samples after the reset are ignored until a new calibration starts.
+        val (gx, gy) = featureForScreen(540f, 1200f)
+        session.onSample(GazeSample(gx, gy), 10_000L)
+        assertEquals(TrackingStatus.IDLE, session.state.status)
+        assertNull(session.state.pointerX)
+
+        // Setting the same size again is a no-op.
+        assertTrue(!session.setScreenSize(720f, 1280f))
     }
 
     @Test

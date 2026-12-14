@@ -11,12 +11,7 @@ android {
         applicationId = "dev.animeshvarma.graeae"
         minSdk = 26 // Android 8 (Oreo)
         targetSdk = 36 // Android 16 (Baklava)
-        // Schema: Positional logic (Major*10000 + Minor*100 + Patch).
-        // Example: 10208 = 10000 (v1.x.x Major) + 200 (vx.2.x Minor) + 8 (vx.x.8 Patch).
-        //
-        // Dev Schema: Tens place >= 5 designates alpha/dev builds.
-        // Note: Dev builds use the last production base to ensure incremental ordering.
-        // Example: 451 = 400 (prior minor base for v0.4.x) + 50 (dev offset) + 1 (build).
+        // Pre-PoC build identifier; no release versioning scheme is in use yet.
         versionCode = 51
         versionName = "0.0.1-poc1"
 

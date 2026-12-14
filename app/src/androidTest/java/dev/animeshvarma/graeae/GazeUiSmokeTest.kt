@@ -1,6 +1,7 @@
 package dev.animeshvarma.graeae
 
 import android.Manifest
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -48,6 +49,13 @@ class GazeUiSmokeTest {
             compose.onNodeWithText("Point 1 of 5 — hold your gaze for the ring to fill.").assertIsDisplayed()
             compose.onNodeWithText("Cancel").performClick()
         } else {
+            // The error state must not be mistaken for calibration.
+            assert(
+                compose.onAllNodesWithText("Stare directly at the red dot...")
+                    .fetchSemanticsNodes().isEmpty()
+            ) { "calibration overlay must not show when the camera failed to start" }
+            // Exactly one visible "Try again" label (unmerged tree catches duplicates inside the button).
+            compose.onAllNodesWithText("Try again", useUnmergedTree = true).assertCountEquals(1)
             compose.onNodeWithText("Try again").assertIsDisplayed()
             compose.onNodeWithText("Dismiss").performClick()
         }

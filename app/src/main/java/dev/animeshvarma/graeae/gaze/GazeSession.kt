@@ -43,26 +43,49 @@ class GazeSession(
     private var sumGx = 0f
     private var sumGy = 0f
     private var lastValidMs = 0L
-    private var lastSampleMs = 0L
 
     var state: GazeState = GazeState()
         private set
 
-    fun setScreenSize(widthPx: Float, heightPx: Float) {
-        if (widthPx > 0f && heightPx > 0f) {
-            screenWidthPx = widthPx
-            screenHeightPx = heightPx
+    /**
+     * Updates the screen size. Returns true when it changed mid-session; the
+     * calibration was fitted for the old size, so the session resets to idle.
+     */
+    fun setScreenSize(widthPx: Float, heightPx: Float): Boolean {
+        if (widthPx <= 0f || heightPx <= 0f) return false
+        if (widthPx == screenWidthPx && heightPx == screenHeightPx) return false
+        screenWidthPx = widthPx
+        screenHeightPx = heightPx
+        val wasActive = state.status != TrackingStatus.IDLE && state.status != TrackingStatus.ERROR
+        if (wasActive) {
+            calibration = null
+            calibrationPoints.clear()
+            resetPointCounters()
+            state = GazeState(message = "Screen changed — calibrate again.")
         }
+        return wasActive
     }
 
+    /** Begins a session: the camera is starting, nothing is asked of the user yet. */
     fun start(): GazeState {
         calibrationPoints.clear()
         calibration = null
         filter.reset()
         resetPointCounters()
         lastValidMs = 0L
-        lastSampleMs = 0L
         state = GazeState(
+            status = TrackingStatus.INITIALIZING,
+            calibrationStep = CalibrationStep.TOP_LEFT,
+            progress = 0f,
+            message = "Starting camera…"
+        )
+        return state
+    }
+
+    /** Called by the engine once the camera is bound and frames are flowing. */
+    fun onCameraReady(): GazeState {
+        if (state.status != TrackingStatus.INITIALIZING) return state
+        state = state.copy(
             status = TrackingStatus.CALIBRATING,
             calibrationStep = CalibrationStep.TOP_LEFT,
             progress = 0f,
@@ -86,7 +109,6 @@ class GazeSession(
 
     /** Called with one analysed frame, or null when no face was found. */
     fun onSample(sample: GazeSample?, nowMs: Long): GazeState {
-        lastSampleMs = nowMs
         return when (state.status) {
             TrackingStatus.CALIBRATING -> onCalibrationSample(sample, nowMs)
             TrackingStatus.TRACKING, TrackingStatus.FACE_LOST -> onTrackingSample(sample, nowMs)
@@ -96,27 +118,30 @@ class GazeSession(
 
     /** Called periodically while tracking so face-loss/stale holds expire without a new frame. */
     fun onTick(nowMs: Long): GazeState {
-        if (state.status == TrackingStatus.TRACKING) {
-            val gap = nowMs - lastValidMs
-            if (gap > holdMs) {
-                val message = if (gap > staleMs) {
-                    "Tracking paused — no camera frames."
-                } else {
-                    "Face not found — hold the phone at arm's length in even light."
-                }
+        val gap = nowMs - lastValidMs
+        when (state.status) {
+            TrackingStatus.TRACKING -> if (gap > holdMs) {
                 state = state.copy(
                     status = TrackingStatus.FACE_LOST,
                     pointerX = null,
                     pointerY = null,
-                    message = message
+                    message = "Face not found — hold the phone at arm's length in even light."
                 )
             }
+            TrackingStatus.FACE_LOST -> if (gap > staleMs && !state.message.contains("no camera frames")) {
+                state = state.copy(message = "Tracking paused — no camera frames.")
+            }
+            else -> Unit
         }
         return state
     }
 
     private fun onCalibrationSample(sample: GazeSample?, nowMs: Long): GazeState {
         if (sample == null || !sample.eyesOpen) return state
+        if (state.calibrationError != null) {
+            // A retry is under way; the old failure must not stay in place of guidance.
+            state = state.copy(calibrationError = null, message = "Look at the dot and hold your gaze.")
+        }
 
         if (discarded < discardPerPoint) {
             discarded++
@@ -145,7 +170,8 @@ class GazeSession(
         state = state.copy(
             calibrationStep = next,
             progress = 0f,
-            message = "Look at the dot and hold your gaze."
+            message = "Look at the dot and hold your gaze.",
+            calibrationError = null
         )
         return state
     }
@@ -184,6 +210,7 @@ class GazeSession(
         val cal = calibration ?: return state
 
         if (sample == null) {
+            if (state.status == TrackingStatus.FACE_LOST) return state
             if (nowMs - lastValidMs > holdMs) {
                 state = state.copy(
                     status = TrackingStatus.FACE_LOST,

@@ -12,6 +12,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
@@ -92,7 +94,6 @@ fun HomeScreen(
     ) { granted ->
         hasPermission = granted
         permissionDenied = !granted
-        viewModel.onPermissionResult(granted)
     }
 
     // Re-check on return from system settings.
@@ -102,14 +103,14 @@ fun HomeScreen(
                 val granted = hasCameraPermission(context)
                 hasPermission = granted
                 if (granted) permissionDenied = false
-                viewModel.onPermissionResult(granted)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val wantsCamera = uiState.status == TrackingStatus.CALIBRATING ||
+    val wantsCamera = uiState.status == TrackingStatus.INITIALIZING ||
+        uiState.status == TrackingStatus.CALIBRATING ||
         uiState.status == TrackingStatus.TRACKING ||
         uiState.status == TrackingStatus.FACE_LOST
 
@@ -118,6 +119,7 @@ fun HomeScreen(
             engine.start(
                 lifecycleOwner = lifecycleOwner,
                 onSample = { sample -> viewModel.onGazeSample(sample) },
+                onReady = { viewModel.onCameraReady() },
                 onError = { message -> viewModel.onEngineError(message) }
             )
         } else {
@@ -149,6 +151,11 @@ fun HomeScreen(
         }
 
         when (uiState.status) {
+            TrackingStatus.INITIALIZING -> InitializingScreen(
+                message = uiState.logMessage,
+                onCancel = { viewModel.stopTracking() }
+            )
+
             TrackingStatus.CALIBRATING -> CalibrationOverlay(
                 uiState = uiState,
                 widthPx = widthPx,
@@ -223,14 +230,35 @@ private fun PermissionCard(
 }
 
 @Composable
-private fun StatusCard(message: String, modifier: Modifier = Modifier) {
+private fun StatusCard(message: String, modifier: Modifier = Modifier, isError: Boolean = false) {
+    val container = if (isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceVariant
+    val content = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant
+    val borderColor = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+        colors = CardDefaults.cardColors(containerColor = container, contentColor = content),
+        border = BorderStroke(1.dp, borderColor),
         shape = RoundedCornerShape(16.dp),
         modifier = modifier.fillMaxWidth().animateContentSize()
     ) {
         Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+            if (isError) {
+                Icon(
+                    Icons.Default.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(28.dp)
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Something went wrong",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(4.dp))
+            }
+            Text(message, style = MaterialTheme.typography.bodyMedium, color = content, textAlign = TextAlign.Center)
         }
     }
 }
@@ -247,20 +275,37 @@ private fun IdleScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Icon(Icons.Default.Visibility, null, Modifier.size(72.dp), tint = MaterialTheme.colorScheme.primary)
+        Icon(
+            Icons.Default.Visibility,
+            null,
+            Modifier.size(72.dp),
+            tint = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+        )
         Spacer(Modifier.height(16.dp))
         Text("Graeae Neural Core", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(32.dp))
-        StatusCard(message = if (isError) "Status: ERROR\n${uiState.logMessage}" else uiState.logMessage)
+        StatusCard(message = uiState.logMessage, isError = isError)
         Spacer(Modifier.height(32.dp))
         if (isError) {
-            FilledTonalButton(onClick = onStart, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+            FilledTonalButton(
+                onClick = onStart,
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                ),
+                modifier = Modifier.fillMaxWidth().height(56.dp)
+            ) {
                 Icon(Icons.Default.PlayArrow, null)
                 Spacer(Modifier.width(8.dp))
                 Text("Try again")
             }
             Spacer(Modifier.height(8.dp))
-            OutlinedButton(onClick = onStop, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+            OutlinedButton(
+                onClick = onStop,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth().height(56.dp)
+            ) {
                 Text("Dismiss")
             }
         } else {
@@ -292,11 +337,39 @@ private fun TrackingScreen(
         OutlinedButton(
             onClick = onStop,
             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.error),
             modifier = Modifier.fillMaxWidth().height(56.dp)
         ) {
             Icon(Icons.Default.Stop, null)
             Spacer(Modifier.width(8.dp))
             Text("Terminate Tracking")
+        }
+    }
+}
+
+@Composable
+private fun InitializingScreen(
+    message: String,
+    onCancel: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(Icons.Default.Visibility, null, Modifier.size(72.dp), tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.height(16.dp))
+        Text("Graeae Neural Core", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(32.dp))
+        StatusCard(message = message)
+        Spacer(Modifier.height(32.dp))
+        OutlinedButton(
+            onClick = onCancel,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary),
+            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+            modifier = Modifier.fillMaxWidth().height(56.dp)
+        ) {
+            Text("Cancel")
         }
     }
 }
@@ -344,8 +417,13 @@ private fun CalibrationOverlay(
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth().height(56.dp)) {
-                Text("Cancel")
+            OutlinedButton(
+                onClick = onCancel,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary),
+                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+                modifier = Modifier.fillMaxWidth().height(56.dp)
+            ) {
+                Text("Cancel", fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(24.dp))
         }

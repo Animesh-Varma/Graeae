@@ -57,6 +57,28 @@ class GazeCalibratorTest {
     }
 
     @Test
+    fun `rotated and sheared affine recovers the cross terms`() {
+        // px depends on gy (bx) and py depends on gx (ay): only the centre point pins these down.
+        fun px(gx: Float, gy: Float) = -1500f * gx + 350f * gy + 1150f
+        fun py(gx: Float, gy: Float) = -500f * gx + 5200f * gy - 1350f
+        val features = listOf(
+            0.75f to 0.30f, // top-left
+            0.25f to 0.30f, // top-right
+            0.25f to 0.70f, // bottom-right
+            0.75f to 0.70f, // bottom-left
+            0.50f to 0.50f  // centre
+        )
+        val points = features.map { (gx, gy) -> CalibrationPoint(gx, gy, px(gx, gy), py(gx, gy)) }
+        val calibration = success(points)
+
+        for ((gx, gy) in listOf(0.6f to 0.4f, 0.3f to 0.65f, 0.5f to 0.5f, 0.7f to 0.55f)) {
+            val (mx, my) = calibration.map(gx, gy)
+            assertEquals(px(gx, gy), mx, 2f)
+            assertEquals(py(gx, gy), my, 2f)
+        }
+    }
+
+    @Test
     fun `small feature noise is tolerated`() {
         val noisy = synthetic().mapIndexed { i, p ->
             val dx = if (i % 2 == 0) 0.01f else -0.01f

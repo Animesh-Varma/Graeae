@@ -23,7 +23,6 @@ data class GraeaeUiState(
     val calibrationStep: CalibrationStep = CalibrationStep.TOP_LEFT,
     val gazeX: Float? = null,
     val gazeY: Float? = null,
-    val isCameraPermissionGranted: Boolean = false,
     val logMessage: String = "Ready to calibrate.",
     val calibrationError: String? = null
 )

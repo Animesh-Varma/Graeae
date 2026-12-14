@@ -28,12 +28,41 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
+ * Guards error delivery: only while a session is running, at most once per
+ * session, and never after [close] even if the dispatched callback runs late.
+ */
+internal class ErrorReporter(private val dispatch: (() -> Unit) -> Unit) {
+
+    @Volatile
+    var active: Boolean = false
+        private set
+
+    private val reported = AtomicBoolean(false)
+
+    fun open() {
+        active = true
+        reported.set(false)
+    }
+
+    fun close() {
+        active = false
+    }
+
+    fun report(message: String, deliver: (String) -> Unit) {
+        if (!active) return
+        if (!reported.compareAndSet(false, true)) return
+        dispatch { if (active) deliver(message) }
+    }
+}
+
+/**
  * Front-camera capture + MediaPipe FaceLandmarker (LIVE_STREAM) + iris features.
  *
  * The analysis frame is rotated upright and NOT mirrored; mirroring belongs to
  * the screen mapping (the calibration targets are real screen positions). The
- * callback is always posted to the main thread. All failures are reported via
- * [onError] instead of crashing or being swallowed.
+ * model is loaded off the main thread. Callbacks are always posted to the main
+ * thread. Failures are reported via [onError] instead of crashing or being
+ * swallowed, and a failure that arrives after [stop] is ignored.
  */
 class GazeTrackerEngine(private val context: Context) {
 
@@ -42,22 +71,20 @@ class GazeTrackerEngine(private val context: Context) {
     private var cameraExecutor: ExecutorService? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val running = AtomicBoolean(false)
-    private val errorReported = AtomicBoolean(false)
+    private val errors = ErrorReporter { block -> mainHandler.post(block) }
 
     fun start(
         lifecycleOwner: LifecycleOwner,
         onSample: (GazeSample?) -> Unit,
+        onReady: () -> Unit,
         onError: (String) -> Unit
     ) {
         stop()
         running.set(true)
-        errorReported.set(false)
+        errors.open()
 
-        val baseOptions = BaseOptions.builder()
-            .setModelAssetPath(MODEL_ASSET)
-            .build()
         val options = FaceLandmarker.FaceLandmarkerOptions.builder()
-            .setBaseOptions(baseOptions)
+            .setBaseOptions(BaseOptions.builder().setModelAssetPath(MODEL_ASSET).build())
             .setRunningMode(RunningMode.LIVE_STREAM)
             .setNumFaces(1)
             .setOutputFaceBlendshapes(true)
@@ -88,17 +115,36 @@ class GazeTrackerEngine(private val context: Context) {
             }
             .build()
 
-        try {
-            faceLandmarker = FaceLandmarker.createFromOptions(context, options)
-        } catch (e: Exception) {
-            running.set(false)
-            Log.e(TAG, "FaceLandmarker init failed", e)
-            onError("Face model could not be loaded: ${e.message ?: e.javaClass.simpleName}")
-            return
-        }
-
         val executor = Executors.newSingleThreadExecutor()
         cameraExecutor = executor
+        executor.execute {
+            val landmarker: FaceLandmarker? = try {
+                FaceLandmarker.createFromOptions(context, options)
+            } catch (e: Exception) {
+                Log.e(TAG, "FaceLandmarker init failed", e)
+                val message = "Face model could not be loaded: ${e.message ?: e.javaClass.simpleName}"
+                mainHandler.post { if (running.get()) deliverError(message, onError) }
+                null
+            }
+            if (landmarker == null) return@execute
+            if (!running.get()) {
+                runCatching { landmarker.close() }
+                return@execute
+            }
+            faceLandmarker = landmarker
+            mainHandler.post {
+                if (running.get()) bindCamera(lifecycleOwner, executor, onSample, onReady, onError)
+            }
+        }
+    }
+
+    private fun bindCamera(
+        lifecycleOwner: LifecycleOwner,
+        executor: ExecutorService,
+        onSample: (GazeSample?) -> Unit,
+        onReady: () -> Unit,
+        onError: (String) -> Unit
+    ) {
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener({
             if (!running.get()) return@addListener
@@ -126,13 +172,12 @@ class GazeTrackerEngine(private val context: Context) {
                     }
                 provider.unbindAll()
                 provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_FRONT_CAMERA, analyzer)
+                // Only now may the UI ask the user to calibrate.
+                mainHandler.post { if (running.get()) onReady() }
             } catch (e: Exception) {
                 Log.e(TAG, "Front camera bind failed", e)
-                running.set(false)
-                mainHandler.post {
-                    onError("Front camera is not available: ${e.message ?: e.javaClass.simpleName}")
-                    stop()
-                }
+                val message = "Front camera is not available: ${e.message ?: e.javaClass.simpleName}"
+                mainHandler.post { if (running.get()) deliverError(message, onError) }
             }
         }, ContextCompat.getMainExecutor(context))
     }
@@ -165,19 +210,33 @@ class GazeTrackerEngine(private val context: Context) {
     }
 
     private fun reportError(message: String, onError: (String) -> Unit) {
-        if (!errorReported.compareAndSet(false, true)) return
-        mainHandler.post { onError(message) }
+        errors.report(message, onError)
+    }
+
+    /** An error that ends an active start attempt: deliver once, then stop. */
+    private fun deliverError(message: String, onError: (String) -> Unit) {
+        if (!running.get()) return
+        onError(message)
+        stop()
     }
 
     fun stop() {
         running.set(false)
-        errorReported.set(false)
+        errors.close()
         runCatching { cameraProvider?.unbindAll() }
         cameraProvider = null
-        runCatching { faceLandmarker?.close() }
+        val landmarker = faceLandmarker
         faceLandmarker = null
-        cameraExecutor?.shutdown()
+        val executor = cameraExecutor
         cameraExecutor = null
+        if (landmarker != null) {
+            if (executor != null) {
+                runCatching { executor.execute { runCatching { landmarker.close() } } }
+            } else {
+                runCatching { landmarker.close() }
+            }
+        }
+        executor?.shutdown()
         mainHandler.removeCallbacksAndMessages(null)
     }
 
