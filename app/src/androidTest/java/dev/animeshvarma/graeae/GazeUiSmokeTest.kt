@@ -1,0 +1,60 @@
+package dev.animeshvarma.graeae
+
+import android.Manifest
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.rule.GrantPermissionRule
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Emulator smoke test: the app launches with camera permission, shows the
+ * start control, and a start either enters the calibration overlay (front
+ * camera available) or shows the visible camera-error state (no front camera).
+ * It never asserts gaze accuracy - that needs a physical camera and a face.
+ */
+@RunWith(AndroidJUnit4::class)
+class GazeUiSmokeTest {
+
+    @get:Rule(order = 0)
+    val permission: GrantPermissionRule = GrantPermissionRule.grant(Manifest.permission.CAMERA)
+
+    @get:Rule(order = 1)
+    val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun idleShowsStartControl() {
+        compose.onNodeWithText("Graeae Neural Core").assertIsDisplayed()
+        compose.onNodeWithText("Initiate Neural Calibration").assertIsDisplayed()
+    }
+
+    @Test
+    fun startEntersCalibrationOrShowsCameraError() {
+        compose.onNodeWithText("Initiate Neural Calibration").performClick()
+
+        compose.waitUntil(timeoutMillis = 15_000) {
+            compose.onAllNodesWithText("Stare directly at the red dot...").fetchSemanticsNodes().isNotEmpty() ||
+                compose.onAllNodesWithText("Try again").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        val calibrating = compose.onAllNodesWithText("Stare directly at the red dot...")
+            .fetchSemanticsNodes().isNotEmpty()
+        if (calibrating) {
+            compose.onNodeWithText("Point 1 of 5 — hold your gaze for the ring to fill.").assertIsDisplayed()
+            compose.onNodeWithText("Cancel").performClick()
+        } else {
+            compose.onNodeWithText("Try again").assertIsDisplayed()
+            compose.onNodeWithText("Dismiss").performClick()
+        }
+
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.onAllNodesWithText("Initiate Neural Calibration").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Initiate Neural Calibration").assertIsDisplayed()
+    }
+}
