@@ -1,0 +1,123 @@
+package dev.animeshvarma.graeae.gaze
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+
+class GazeCalibratorTest {
+
+    // Screen 1080x2400, 10% inset targets, unmirrored front camera:
+    // image-right gx is the user's left, so screen x falls as gx rises.
+    private val width = 1080f
+    private val height = 2400f
+
+    private fun trueX(gx: Float): Float = -1728f * gx + 1404f
+    private fun trueY(gy: Float): Float = 4800f * gy - 1200f
+
+    private fun synthetic(
+        tl: Pair<Float, Float> = 0.75f to 0.30f,
+        tr: Pair<Float, Float> = 0.25f to 0.30f,
+        br: Pair<Float, Float> = 0.25f to 0.70f,
+        bl: Pair<Float, Float> = 0.75f to 0.70f,
+        centre: Pair<Float, Float> = 0.50f to 0.50f
+    ): List<CalibrationPoint> {
+        val targets = listOf(
+            0.1f * width to 0.1f * height,
+            0.9f * width to 0.1f * height,
+            0.9f * width to 0.9f * height,
+            0.1f * width to 0.9f * height,
+            0.5f * width to 0.5f * height
+        )
+        val features = listOf(tl, tr, br, bl, centre)
+        return features.mapIndexed { i, (gx, gy) ->
+            CalibrationPoint(gx, gy, targets[i].first, targets[i].second)
+        }
+    }
+
+    private fun success(points: List<CalibrationPoint>): GazeCalibration {
+        val result = GazeCalibrator.solve(points, width, height)
+        assertTrue("expected success, got $result", result is CalibrationResult.Success)
+        return (result as CalibrationResult.Success).calibration
+    }
+
+    @Test
+    fun `synthetic five-point data recovers the known affine`() {
+        val calibration = success(synthetic())
+
+        assertTrue("centre residual ${calibration.centreResidualPx}", calibration.centreResidualPx < 2.0)
+        assertTrue("max residual ${calibration.maxResidualPx}", calibration.maxResidualPx < 2.0)
+
+        val probes = listOf(0.6f to 0.4f, 0.5f to 0.5f, 0.3f to 0.65f, 0.75f to 0.3f)
+        for ((gx, gy) in probes) {
+            val (mx, my) = calibration.map(gx, gy)
+            assertEquals(trueX(gx), mx, 2f)
+            assertEquals(trueY(gy), my, 2f)
+        }
+    }
+
+    @Test
+    fun `small feature noise is tolerated`() {
+        val noisy = synthetic().mapIndexed { i, p ->
+            val dx = if (i % 2 == 0) 0.01f else -0.01f
+            val dy = if (i % 3 == 0) -0.008f else 0.008f
+            p.copy(gx = p.gx + dx, gy = p.gy + dy)
+        }
+        val calibration = success(noisy)
+        val (mx, my) = calibration.map(0.5f, 0.5f)
+        assertEquals(540f, mx, 60f)
+        assertEquals(1200f, my, 60f)
+    }
+
+    @Test
+    fun `mirrored calibration data fails the direction check`() {
+        // Swap the horizontal features: looking left would now report the right-eye side.
+        val mirrored = synthetic(tl = 0.25f to 0.30f, tr = 0.75f to 0.30f, br = 0.75f to 0.70f, bl = 0.25f to 0.70f)
+        val result = GazeCalibrator.solve(mirrored, width, height)
+        assertTrue(result is CalibrationResult.Failure)
+        assertTrue((result as CalibrationResult.Failure).reason.contains("horizontal direction"))
+    }
+
+    @Test
+    fun `too little eye movement is rejected`() {
+        val flat = synthetic(tl = 0.50f to 0.50f, tr = 0.502f to 0.50f, br = 0.502f to 0.502f, bl = 0.50f to 0.502f)
+        val result = GazeCalibrator.solve(flat, width, height)
+        assertTrue(result is CalibrationResult.Failure)
+        assertTrue((result as CalibrationResult.Failure).reason.contains("eye movement"))
+    }
+
+    @Test
+    fun `centre outlier is rejected by the residual check`() {
+        val bad = synthetic().mapIndexed { i, p ->
+            if (i == 4) p.copy(screenX = p.screenX + 200f) else p
+        }
+        val result = GazeCalibrator.solve(bad, width, height)
+        assertTrue(result is CalibrationResult.Failure)
+        assertTrue((result as CalibrationResult.Failure).reason.contains("centre"))
+    }
+
+    @Test
+    fun `fewer than five points are rejected`() {
+        val result = GazeCalibrator.solve(synthetic().take(4), width, height)
+        assertTrue(result is CalibrationResult.Failure)
+    }
+
+    @Test
+    fun `horizontal sign moves the pointer the user's way`() {
+        val calibration = success(synthetic())
+        // At the top-left target the user looks to their left: image-right, larger gx, smaller screen x.
+        val (leftX, _) = calibration.map(0.75f, 0.30f)
+        val (rightX, _) = calibration.map(0.25f, 0.30f)
+        assertTrue("left=$leftX right=$rightX", leftX < rightX)
+        assertTrue(abs(leftX - 108f) < 3f)
+        assertTrue(abs(rightX - 972f) < 3f)
+    }
+
+    @Test
+    fun `vertical sign moves the pointer the user's way`() {
+        val calibration = success(synthetic())
+        val (_, topY) = calibration.map(0.5f, 0.30f)
+        val (_, bottomY) = calibration.map(0.5f, 0.70f)
+        assertTrue("top=$topY bottom=$bottomY", topY < bottomY)
+    }
+}

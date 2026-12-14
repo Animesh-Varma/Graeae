@@ -5,6 +5,7 @@ enum class TrackingStatus {
     INITIALIZING,
     CALIBRATING,
     TRACKING,
+    FACE_LOST,
     ERROR
 }
 
