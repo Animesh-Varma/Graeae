@@ -21,8 +21,9 @@ enum class CalibrationStep {
 data class GraeaeUiState(
     val status: TrackingStatus = TrackingStatus.IDLE,
     val calibrationStep: CalibrationStep = CalibrationStep.TOP_LEFT,
-    val gazeX: Float = -100f,
-    val gazeY: Float = -100f,
+    val gazeX: Float? = null,
+    val gazeY: Float? = null,
     val isCameraPermissionGranted: Boolean = false,
-    val logMessage: String = "Ready to load model."
+    val logMessage: String = "Ready to calibrate.",
+    val calibrationError: String? = null
 )

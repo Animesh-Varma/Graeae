@@ -3,10 +3,16 @@ package dev.animeshvarma.graeae.ml
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
+import android.util.Size
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
@@ -14,116 +20,169 @@ import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
-import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
+import dev.animeshvarma.graeae.gaze.GazeSample
+import dev.animeshvarma.graeae.gaze.IrisFeatures
+import dev.animeshvarma.graeae.gaze.NormalizedPoint
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * Front-camera capture + MediaPipe FaceLandmarker (LIVE_STREAM) + iris features.
+ *
+ * The analysis frame is rotated upright and NOT mirrored; mirroring belongs to
+ * the screen mapping (the calibration targets are real screen positions). The
+ * callback is always posted to the main thread. All failures are reported via
+ * [onError] instead of crashing or being swallowed.
+ */
 class GazeTrackerEngine(private val context: Context) {
 
     private var faceLandmarker: FaceLandmarker? = null
-    // Pixel 9 can handle heavy synchronous processing easily
-    private val cameraExecutor = Executors.newSingleThreadExecutor()
     private var cameraProvider: ProcessCameraProvider? = null
+    private var cameraExecutor: ExecutorService? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val running = AtomicBoolean(false)
+    private val errorReported = AtomicBoolean(false)
 
     fun start(
         lifecycleOwner: LifecycleOwner,
-        onGazeDetected: (gazeX: Float, gazeY: Float) -> Unit,
+        onSample: (GazeSample?) -> Unit,
         onError: (String) -> Unit
     ) {
+        stop()
+        running.set(true)
+        errorReported.set(false)
+
+        val baseOptions = BaseOptions.builder()
+            .setModelAssetPath(MODEL_ASSET)
+            .build()
+        val options = FaceLandmarker.FaceLandmarkerOptions.builder()
+            .setBaseOptions(baseOptions)
+            .setRunningMode(RunningMode.LIVE_STREAM)
+            .setNumFaces(1)
+            .setOutputFaceBlendshapes(true)
+            .setOutputFacialTransformationMatrixes(false)
+            .setResultListener { result, _ ->
+                if (!running.get()) return@setResultListener
+                val sample = try {
+                    val face = result.faceLandmarks().firstOrNull()
+                    if (face.isNullOrEmpty()) {
+                        null
+                    } else {
+                        val points = face.map { NormalizedPoint(it.x(), it.y()) }
+                        val scores = result.faceBlendshapes().orElse(null)
+                            ?.firstOrNull()
+                            ?.associate { it.categoryName() to it.score() }
+                        IrisFeatures.extract(points, scores)
+                    }
+                } catch (e: Exception) {
+                    reportError("Tracking failed: ${e.message ?: e.javaClass.simpleName}", onError)
+                    null
+                }
+                if (running.get()) {
+                    mainHandler.post { if (running.get()) onSample(sample) }
+                }
+            }
+            .setErrorListener { error ->
+                reportError("Face model error: ${error.message ?: "unknown"}", onError)
+            }
+            .build()
+
         try {
-            val baseOptions = BaseOptions.builder().setModelAssetPath("face_landmarker.task").build()
-
-            val options = FaceLandmarker.FaceLandmarkerOptions.builder()
-                .setBaseOptions(baseOptions)
-                // IMAGE mode (Synchronous) completely fixes the CameraX Buffer Warning
-                .setRunningMode(RunningMode.IMAGE)
-                // ACTIVATING THE DEEP LEARNING BLENDSHAPES
-                .setOutputFaceBlendshapes(true)
-                .build()
-
             faceLandmarker = FaceLandmarker.createFromOptions(context, options)
         } catch (e: Exception) {
-            onError("Ensure face_landmarker.task is in src/main/assets/. Error: ${e.message}")
+            running.set(false)
+            Log.e(TAG, "FaceLandmarker init failed", e)
+            onError("Face model could not be loaded: ${e.message ?: e.javaClass.simpleName}")
             return
         }
 
-        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-        cameraProviderFuture.addListener({
-            cameraProvider = cameraProviderFuture.get()
-
-            val imageAnalyzer = ImageAnalysis.Builder()
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
-                .build()
-                .also {
-                    it.setAnalyzer(cameraExecutor) { imageProxy ->
-                        processFrameSync(imageProxy, onGazeDetected)
+        val executor = Executors.newSingleThreadExecutor()
+        cameraExecutor = executor
+        val providerFuture = ProcessCameraProvider.getInstance(context)
+        providerFuture.addListener({
+            if (!running.get()) return@addListener
+            try {
+                val provider = providerFuture.get()
+                cameraProvider = provider
+                val analyzer = ImageAnalysis.Builder()
+                    .setResolutionSelector(
+                        ResolutionSelector.Builder()
+                            .setResolutionStrategy(
+                                ResolutionStrategy(
+                                    Size(640, 480),
+                                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                                )
+                            )
+                            .build()
+                    )
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                    .build()
+                    .also {
+                        it.setAnalyzer(executor) { imageProxy ->
+                            analyzeFrame(imageProxy, onSample, onError)
+                        }
                     }
+                provider.unbindAll()
+                provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_FRONT_CAMERA, analyzer)
+            } catch (e: Exception) {
+                Log.e(TAG, "Front camera bind failed", e)
+                running.set(false)
+                mainHandler.post {
+                    onError("Front camera is not available: ${e.message ?: e.javaClass.simpleName}")
+                    stop()
                 }
-
-            val cameraSelector = CameraSelector.DEFAULT_FRONT_CAMERA
-            cameraProvider?.unbindAll()
-            cameraProvider?.bindToLifecycle(lifecycleOwner, cameraSelector, imageAnalyzer)
-
+            }
         }, ContextCompat.getMainExecutor(context))
     }
 
-    private fun processFrameSync(imageProxy: ImageProxy, onGazeDetected: (Float, Float) -> Unit) {
+    private fun analyzeFrame(
+        imageProxy: ImageProxy,
+        onSample: (GazeSample?) -> Unit,
+        onError: (String) -> Unit
+    ) {
         try {
+            val landmarker = faceLandmarker
+            if (landmarker == null || !running.get()) return
             val bitmap = imageProxy.toBitmap()
-            val matrix = Matrix().apply {
-                postRotate(imageProxy.imageInfo.rotationDegrees.toFloat())
-                postScale(-1f, 1f) // Mirror the front camera
-            }
-            val rotatedBitmap = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, false)
-            val mpImage = BitmapImageBuilder(rotatedBitmap).build()
-
-            // Synchronous block prevents buffer overflow
-            val result = faceLandmarker?.detect(mpImage)
-
-            if (result != null && result.faceBlendshapes().isPresent) {
-                val blendshapes = result.faceBlendshapes().get().firstOrNull()
-
-                if (blendshapes != null) {
-                    // Helper to extract AI scores (0.0 to 1.0)
-                    fun getScore(name: String): Float {
-                        return blendshapes.find { it.categoryName() == name }?.score() ?: 0f
-                    }
-
-                    // Extract pure neural eye vectors
-                    val lookInL = getScore("eyeLookInLeft")
-                    val lookOutL = getScore("eyeLookOutLeft")
-                    val lookUpL = getScore("eyeLookUpLeft")
-                    val lookDownL = getScore("eyeLookDownLeft")
-
-                    val lookInR = getScore("eyeLookInRight")
-                    val lookOutR = getScore("eyeLookOutRight")
-                    val lookUpR = getScore("eyeLookUpRight")
-                    val lookDownR = getScore("eyeLookDownRight")
-
-                    // X Axis: Positive = Looking Right, Negative = Looking Left
-                    val eyeXL = lookInL - lookOutL
-                    val eyeXR = lookOutR - lookInR
-                    val gazeX = (eyeXL + eyeXR) / 2f
-
-                    // Y Axis: Positive = Looking Down, Negative = Looking Up
-                    val eyeYL = lookDownL - lookUpL
-                    val eyeYR = lookDownR - lookUpR
-                    val gazeY = (eyeYL + eyeYR) / 2f
-
-                    onGazeDetected(gazeX, gazeY)
-                }
-            }
+            val upright = rotateUpright(bitmap, imageProxy.imageInfo.rotationDegrees)
+            val mpImage = BitmapImageBuilder(upright).build()
+            landmarker.detectAsync(mpImage, SystemClock.uptimeMillis())
         } catch (e: Exception) {
-            Log.e("GraeaeML", "Frame dropped: ${e.message}")
+            Log.e(TAG, "Frame analysis failed", e)
+            reportError("Tracking failed: ${e.message ?: e.javaClass.simpleName}", onError)
         } finally {
-            // Guarantee closure to keep CameraX happy
             imageProxy.close()
         }
     }
 
+    /** Rotates the sensor buffer upright; no mirroring here (mirror is a screen-mapping choice). */
+    private fun rotateUpright(bitmap: Bitmap, rotationDegrees: Int): Bitmap {
+        if (rotationDegrees == 0) return bitmap
+        val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, false)
+    }
+
+    private fun reportError(message: String, onError: (String) -> Unit) {
+        if (!errorReported.compareAndSet(false, true)) return
+        mainHandler.post { onError(message) }
+    }
+
     fun stop() {
-        cameraProvider?.unbindAll()
-        faceLandmarker?.close()
-        cameraExecutor.shutdown()
+        running.set(false)
+        errorReported.set(false)
+        runCatching { cameraProvider?.unbindAll() }
+        cameraProvider = null
+        runCatching { faceLandmarker?.close() }
+        faceLandmarker = null
+        cameraExecutor?.shutdown()
+        cameraExecutor = null
+        mainHandler.removeCallbacksAndMessages(null)
+    }
+
+    private companion object {
+        const val TAG = "GraeaeML"
+        const val MODEL_ASSET = "face_landmarker.task"
     }
 }

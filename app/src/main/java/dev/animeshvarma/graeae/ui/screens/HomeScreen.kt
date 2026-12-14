@@ -1,19 +1,53 @@
 package dev.animeshvarma.graeae.ui.screens
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.*
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -22,15 +56,22 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import dev.animeshvarma.graeae.GraeaeViewModel
 import dev.animeshvarma.graeae.ml.GazeTrackerEngine
 import dev.animeshvarma.graeae.model.CalibrationStep
-import dev.animeshvarma.graeae.model.TrackingStatus
 import dev.animeshvarma.graeae.model.GraeaeUiState
+import dev.animeshvarma.graeae.model.TrackingStatus
 import dev.animeshvarma.graeae.ui.components.GazePointer
+
+private fun hasCameraPermission(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
 @Composable
 fun HomeScreen(
@@ -41,29 +82,61 @@ fun HomeScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val calibrationProgress by viewModel.calibrationProgress.collectAsState()
+    val engine = remember { GazeTrackerEngine(context) }
+
+    var hasPermission by remember { mutableStateOf(hasCameraPermission(context)) }
+    var permissionDenied by rememberSaveable { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { isGranted -> viewModel.onPermissionResult(isGranted) }
+    ) { granted ->
+        hasPermission = granted
+        permissionDenied = !granted
+        viewModel.onPermissionResult(granted)
+    }
 
-    val engine = remember { GazeTrackerEngine(context) }
+    // Re-check on return from system settings.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = hasCameraPermission(context)
+                hasPermission = granted
+                if (granted) permissionDenied = false
+                viewModel.onPermissionResult(granted)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
-    LaunchedEffect(Unit) {
-        if (!uiState.isCameraPermissionGranted) {
-            permissionLauncher.launch(Manifest.permission.CAMERA)
+    val wantsCamera = uiState.status == TrackingStatus.CALIBRATING ||
+        uiState.status == TrackingStatus.TRACKING ||
+        uiState.status == TrackingStatus.FACE_LOST
+
+    LaunchedEffect(wantsCamera, hasPermission) {
+        if (wantsCamera && hasPermission) {
+            engine.start(
+                lifecycleOwner = lifecycleOwner,
+                onSample = { sample -> viewModel.onGazeSample(sample) },
+                onError = { message -> viewModel.onEngineError(message) }
+            )
+        } else {
+            engine.stop()
         }
     }
 
-    LaunchedEffect(uiState.isCameraPermissionGranted) {
-        if (uiState.isCameraPermissionGranted) {
-            engine.start(
-                lifecycleOwner = lifecycleOwner,
-                onGazeDetected = { irisX, irisY ->
-                    viewModel.processMLCoordinates(irisX, irisY)
-                },
-                onError = {}
-            )
-        }
+    DisposableEffect(Unit) {
+        onDispose { engine.stop() }
+    }
+
+    if (!hasPermission) {
+        PermissionCard(
+            denied = permissionDenied,
+            onAllow = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+            onOpenSettings = { openAppSettings(context) },
+            modifier = modifier
+        )
+        return
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -75,86 +148,211 @@ fun HomeScreen(
             viewModel.setScreenDimensions(widthPx, heightPx)
         }
 
-        // --- CALIBRATION OVERLAY ---
-        if (uiState.status == TrackingStatus.CALIBRATING) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                val padX = widthPx * 0.1f
-                val padY = heightPx * 0.1f
+        when (uiState.status) {
+            TrackingStatus.CALIBRATING -> CalibrationOverlay(
+                uiState = uiState,
+                widthPx = widthPx,
+                heightPx = heightPx,
+                progress = calibrationProgress,
+                onCancel = { viewModel.stopTracking() }
+            )
 
-                val (targetX, targetY) = when (uiState.calibrationStep) {
-                    CalibrationStep.TOP_LEFT -> Pair(padX, padY)
-                    CalibrationStep.TOP_RIGHT -> Pair(widthPx - padX, padY)
-                    CalibrationStep.BOTTOM_RIGHT -> Pair(widthPx - padX, heightPx - padY)
-                    CalibrationStep.BOTTOM_LEFT -> Pair(padX, heightPx - padY)
-                    CalibrationStep.CENTER -> Pair(widthPx / 2f, heightPx / 2f)
-                    CalibrationStep.DONE -> Pair(-100f, -100f)
-                }
+            TrackingStatus.TRACKING, TrackingStatus.FACE_LOST -> TrackingScreen(
+                uiState = uiState,
+                onStop = { viewModel.stopTracking() }
+            )
 
-                // Draw the auto-filling target
-                AutoCalibrationTarget(x = targetX, y = targetY, progress = calibrationProgress)
-
-                Text(
-                    text = "Stare directly at the red dot...",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.align(Alignment.Center).padding(top = 100.dp)
-                )
-            }
-        } else {
-            // --- MAIN UI CONTENT ---
-            Column(
-                modifier = Modifier.fillMaxSize().padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Icon(Icons.Default.Visibility, null, Modifier.size(72.dp), tint = MaterialTheme.colorScheme.primary)
-                Spacer(modifier = Modifier.height(16.dp))
-                Text("Graeae Neural Core", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.height(32.dp))
-
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().animateContentSize()
-                ) {
-                    Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Status: ${uiState.status.name}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.height(4.dp))
-                        Text(uiState.logMessage, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(32.dp))
-
-                if (uiState.status == TrackingStatus.IDLE) {
-                    FilledTonalButton(onClick = { viewModel.initializeModel() }, modifier = Modifier.fillMaxWidth().height(56.dp)) {
-                        Icon(Icons.Default.PlayArrow, null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Initiate Neural Calibration")
-                    }
-                } else if (uiState.status == TrackingStatus.TRACKING) {
-                    OutlinedButton(onClick = { viewModel.stopTracking() }, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error), modifier = Modifier.fillMaxWidth().height(56.dp)) {
-                        Icon(Icons.Default.Stop, null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Terminate Tracking")
-                    }
-                }
-            }
+            else -> IdleScreen(
+                uiState = uiState,
+                onStart = { viewModel.startCalibration() },
+                onStop = { viewModel.stopTracking() }
+            )
         }
 
-        // --- THE IN-APP POINTER OVERLAY ---
-        GazePointer(
-            targetX = uiState.gazeX,
-            targetY = uiState.gazeY,
-            isActive = uiState.status == TrackingStatus.TRACKING
-        )
+        val px = uiState.gazeX
+        val py = uiState.gazeY
+        if (uiState.status == TrackingStatus.TRACKING && px != null && py != null) {
+            GazePointer(x = px, y = py)
+        }
     }
 }
 
-/**
- * Visual target that automatically fills a circular progress ring based on frame capture.
- */
+@Composable
+private fun PermissionCard(
+    denied: Boolean,
+    onAllow: () -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxSize().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(Icons.Default.Visibility, null, Modifier.size(72.dp), tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.height(16.dp))
+        Text("Graeae follows your eyes", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "Graeae uses the front camera to estimate where you are looking. " +
+                "Everything is processed on this device: no frames leave the phone and the app has no internet permission.",
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(24.dp))
+        if (!denied) {
+            Button(onClick = onAllow, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                Text("Allow camera")
+            }
+        } else {
+            Text(
+                "Camera access is required for gaze tracking. Enable it in system settings, then come back.",
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.error
+            )
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                Text("Open settings")
+            }
+            Spacer(Modifier.height(8.dp))
+            TextButton(onClick = onAllow) { Text("Try again") }
+        }
+    }
+}
+
+@Composable
+private fun StatusCard(message: String, modifier: Modifier = Modifier) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier.fillMaxWidth().animateContentSize()
+    ) {
+        Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+        }
+    }
+}
+
+@Composable
+private fun IdleScreen(
+    uiState: GraeaeUiState,
+    onStart: () -> Unit,
+    onStop: () -> Unit
+) {
+    val isError = uiState.status == TrackingStatus.ERROR
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(Icons.Default.Visibility, null, Modifier.size(72.dp), tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.height(16.dp))
+        Text("Graeae Neural Core", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(32.dp))
+        StatusCard(message = if (isError) "Status: ERROR\n${uiState.logMessage}" else uiState.logMessage)
+        Spacer(Modifier.height(32.dp))
+        if (isError) {
+            FilledTonalButton(onClick = onStart, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                Icon(Icons.Default.PlayArrow, null)
+                Spacer(Modifier.width(8.dp))
+                Text("Try again")
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = onStop, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                Text("Dismiss")
+            }
+        } else {
+            FilledTonalButton(onClick = onStart, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                Icon(Icons.Default.PlayArrow, null)
+                Spacer(Modifier.width(8.dp))
+                Text("Initiate Neural Calibration")
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackingScreen(
+    uiState: GraeaeUiState,
+    onStop: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(Icons.Default.Visibility, null, Modifier.size(72.dp), tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.height(16.dp))
+        Text("Graeae Neural Core", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(32.dp))
+        StatusCard(message = uiState.logMessage)
+        Spacer(Modifier.height(32.dp))
+        OutlinedButton(
+            onClick = onStop,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            modifier = Modifier.fillMaxWidth().height(56.dp)
+        ) {
+            Icon(Icons.Default.Stop, null)
+            Spacer(Modifier.width(8.dp))
+            Text("Terminate Tracking")
+        }
+    }
+}
+
+@Composable
+private fun CalibrationOverlay(
+    uiState: GraeaeUiState,
+    widthPx: Float,
+    heightPx: Float,
+    progress: Float,
+    onCancel: () -> Unit
+) {
+    val padX = widthPx * 0.1f
+    val padY = heightPx * 0.1f
+    val (targetX, targetY) = when (uiState.calibrationStep) {
+        CalibrationStep.TOP_LEFT -> Pair(padX, padY)
+        CalibrationStep.TOP_RIGHT -> Pair(widthPx - padX, padY)
+        CalibrationStep.BOTTOM_RIGHT -> Pair(widthPx - padX, heightPx - padY)
+        CalibrationStep.BOTTOM_LEFT -> Pair(padX, heightPx - padY)
+        CalibrationStep.CENTER -> Pair(widthPx / 2f, heightPx / 2f)
+        CalibrationStep.DONE -> Pair(-100f, -100f)
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        AutoCalibrationTarget(x = targetX, y = targetY, progress = progress)
+
+        Column(
+            modifier = Modifier.fillMaxSize().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.height(90.dp))
+            Text(
+                text = "Stare directly at the red dot...",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = uiState.calibrationError?.let { "Calibration looks off: $it" }
+                    ?: "Point ${uiState.calibrationStep.ordinal + 1} of 5 — hold your gaze for the ring to fill.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (uiState.calibrationError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                Text("Cancel")
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+/** Visual target that fills a circular progress ring as the point is captured. */
 @Composable
 fun AutoCalibrationTarget(x: Float, y: Float, progress: Float) {
     val color = MaterialTheme.colorScheme.error
@@ -165,13 +363,8 @@ fun AutoCalibrationTarget(x: Float, y: Float, progress: Float) {
     )
 
     Canvas(modifier = Modifier.fillMaxSize()) {
-        // Inner dot
         drawCircle(color = color, radius = 12f, center = Offset(x, y))
-
-        // Progress ring background
         drawCircle(color = color.copy(alpha = 0.2f), radius = 40f, center = Offset(x, y), style = Stroke(width = 6f))
-
-        // Auto-filling progress arc
         drawArc(
             color = color,
             startAngle = -90f,
@@ -182,4 +375,12 @@ fun AutoCalibrationTarget(x: Float, y: Float, progress: Float) {
             style = Stroke(width = 6f, cap = StrokeCap.Round)
         )
     }
+}
+
+private fun openAppSettings(context: Context) {
+    val intent = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.fromParts("package", context.packageName, null)
+    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    context.startActivity(intent)
 }
