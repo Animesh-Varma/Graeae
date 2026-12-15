@@ -285,6 +285,46 @@ class GazeSessionTest {
     }
 
     @Test
+    fun `no face during calibration shows a hint after the grace period and clears on a valid sample`() {
+        val session = newSession()
+        session.start()
+        session.onCameraReady()
+        session.onSample(null, 1_000)
+        assertNull(session.state.calibrationHint)
+        session.onSample(null, 2_000)
+        assertNull("1s is still inside the grace period", session.state.calibrationHint)
+
+        val hinted = session.onSample(null, 2_600)
+        assertNotNull(hinted.calibrationHint)
+        assertTrue(hinted.calibrationHint!!.contains("No face detected"))
+
+        val valid = session.onSample(GazeSample(0.6f, 0.4f), 2_700)
+        assertNull(valid.calibrationHint)
+    }
+
+    @Test
+    fun `closed eyes during calibration show the eyes hint`() {
+        val session = newSession()
+        session.start()
+        session.onCameraReady()
+        session.onSample(GazeSample(0.5f, 0.5f, eyesOpen = false), 1_000)
+        val hinted = session.onSample(GazeSample(0.5f, 0.5f, eyesOpen = false), 2_600)
+        assertNotNull(hinted.calibrationHint)
+        assertTrue(hinted.calibrationHint!!.contains("Eyes closed"))
+    }
+
+    @Test
+    fun `no frames at all during calibration also produce the no-face hint`() {
+        val session = newSession()
+        session.start()
+        session.onCameraReady()
+        session.onTick(1_000)
+        assertNull(session.state.calibrationHint)
+        val hinted = session.onTick(2_600)
+        assertTrue(hinted.calibrationHint!!.contains("No face detected"))
+    }
+
+    @Test
     fun `stop and fail leave tracking cleanly`() {
         val session = newSession()
         session.start()

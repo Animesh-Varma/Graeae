@@ -409,11 +409,19 @@ private fun CalibrationOverlay(
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(8.dp))
+            val hint = uiState.calibrationHint
             Text(
-                text = uiState.calibrationError?.let { "Calibration looks off: $it" }
-                    ?: "Point ${uiState.calibrationStep.ordinal + 1} of 5 — hold your gaze for the ring to fill.",
+                text = when {
+                    hint != null -> hint
+                    uiState.calibrationError != null -> "Calibration looks off: ${uiState.calibrationError}"
+                    else -> "Point ${uiState.calibrationStep.ordinal + 1} of 5 — hold your gaze for the ring to fill."
+                },
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (uiState.calibrationError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (uiState.calibrationError != null || hint != null) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.weight(1f))

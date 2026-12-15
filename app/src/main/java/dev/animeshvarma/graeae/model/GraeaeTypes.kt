@@ -24,5 +24,6 @@ data class GraeaeUiState(
     val gazeX: Float? = null,
     val gazeY: Float? = null,
     val logMessage: String = "Ready to calibrate.",
-    val calibrationError: String? = null
+    val calibrationError: String? = null,
+    val calibrationHint: String? = null
 )

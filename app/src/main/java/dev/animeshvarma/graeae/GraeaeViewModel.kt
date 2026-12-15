@@ -70,7 +70,10 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
             while (isActive) {
                 delay(TICK_MS)
                 val status = _uiState.value.status
-                if (status == TrackingStatus.TRACKING || status == TrackingStatus.FACE_LOST) {
+                if (status == TrackingStatus.CALIBRATING ||
+                    status == TrackingStatus.TRACKING ||
+                    status == TrackingStatus.FACE_LOST
+                ) {
                     apply(session.onTick(clock()))
                 }
             }
@@ -89,7 +92,8 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
             gazeX = state.pointerX,
             gazeY = state.pointerY,
             logMessage = state.message,
-            calibrationError = state.calibrationError
+            calibrationError = state.calibrationError,
+            calibrationHint = state.calibrationHint
         )
         _calibrationProgress.value = state.progress
     }

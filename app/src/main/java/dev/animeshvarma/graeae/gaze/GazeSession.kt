@@ -11,7 +11,8 @@ data class GazeState(
     val pointerX: Float? = null,
     val pointerY: Float? = null,
     val message: String = "Ready to calibrate.",
-    val calibrationError: String? = null
+    val calibrationError: String? = null,
+    val calibrationHint: String? = null
 )
 
 /**
@@ -43,6 +44,7 @@ class GazeSession(
     private var sumGx = 0f
     private var sumGy = 0f
     private var lastValidMs = 0L
+    private var lastCalibrationValidMs = -1L
 
     var state: GazeState = GazeState()
         private set
@@ -73,6 +75,7 @@ class GazeSession(
         filter.reset()
         resetPointCounters()
         lastValidMs = 0L
+        lastCalibrationValidMs = -1L
         state = GazeState(
             status = TrackingStatus.INITIALIZING,
             calibrationStep = CalibrationStep.TOP_LEFT,
@@ -120,6 +123,12 @@ class GazeSession(
     fun onTick(nowMs: Long): GazeState {
         val gap = nowMs - lastValidMs
         when (state.status) {
+            TrackingStatus.CALIBRATING -> {
+                if (lastCalibrationValidMs < 0L) lastCalibrationValidMs = nowMs
+                if (nowMs - lastCalibrationValidMs >= HINT_MS && state.calibrationHint == null) {
+                    state = state.copy(calibrationHint = NO_FACE_HINT)
+                }
+            }
             TrackingStatus.TRACKING -> if (gap > holdMs) {
                 state = state.copy(
                     status = TrackingStatus.FACE_LOST,
@@ -137,7 +146,20 @@ class GazeSession(
     }
 
     private fun onCalibrationSample(sample: GazeSample?, nowMs: Long): GazeState {
-        if (sample == null || !sample.eyesOpen) return state
+        if (sample == null || !sample.eyesOpen) {
+            if (lastCalibrationValidMs < 0L) lastCalibrationValidMs = nowMs
+            if (nowMs - lastCalibrationValidMs >= HINT_MS) {
+                val hint = if (sample == null) {
+                    NO_FACE_HINT
+                } else {
+                    "Eyes closed — look at the dot."
+                }
+                if (state.calibrationHint != hint) state = state.copy(calibrationHint = hint)
+            }
+            return state
+        }
+        lastCalibrationValidMs = nowMs
+        if (state.calibrationHint != null) state = state.copy(calibrationHint = null)
         if (state.calibrationError != null) {
             // A retry is under way; the old failure must not stay in place of guidance.
             state = state.copy(calibrationError = null, message = "Look at the dot and hold your gaze.")
@@ -171,7 +193,8 @@ class GazeSession(
             calibrationStep = next,
             progress = 0f,
             message = "Look at the dot and hold your gaze.",
-            calibrationError = null
+            calibrationError = null,
+            calibrationHint = null
         )
         return state
     }
@@ -246,6 +269,11 @@ class GazeSession(
             message = "Tracking active."
         )
         return state
+    }
+
+    private companion object {
+        const val HINT_MS = 1_500L
+        const val NO_FACE_HINT = "No face detected — hold the phone at arm's length in even light."
     }
 
     private fun resetPointCounters() {

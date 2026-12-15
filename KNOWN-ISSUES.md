@@ -22,6 +22,12 @@ as verified here.
   point at 30 fps) and restarts from the first point on a residual or direction failure.
 - There is no head-pose/yaw gate yet: validity uses face presence and blink blendshapes only.
   Extreme head angles can degrade iris ratios.
+- Calibration needs a detectable face in view. With none for ~1.5 s the overlay shows "No face
+  detected — hold the phone at arm's length in even light."; blink gating shows "Eyes closed — look
+  at the dot." Live-camera detection with a real face has not been re-verified on the Pixel 9 after
+  the MediaPipe 0.10.35 upgrade.
+- MediaPipe's `datatransport` stats logger may print harmless `TransportRuntime ... ACCESS_NETWORK_STATE`
+  warnings when connectivity changes; the permission is stripped and no upload is possible.
 
 ## Coordinates and orientation
 

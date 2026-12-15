@@ -13,8 +13,8 @@ network permission and no cloud component.
 
 1. **Camera** — CameraX `ImageAnalysis` on the front camera (640×480, RGBA, keep-only-latest). Each
    frame is rotated upright and **not** mirrored.
-2. **Face landmarks** — MediaPipe Face Landmarker (local `face_landmarker.task` asset) in
-   `LIVE_STREAM` mode, one face, blendshapes on.
+2. **Face landmarks** — MediaPipe Face Landmarker (local `face_landmarker.task` asset, MediaPipe
+   Tasks 0.10.35) in `LIVE_STREAM` mode, one face, blendshapes on.
 3. **Iris features** — the iris centres (landmarks 468/473) are measured against each eye's corners
    and lids and averaged across both eyes into a 2-D gaze feature. Eye-blink blendshapes gate
    validity.
@@ -42,6 +42,10 @@ app/src/main/java/dev/animeshvarma/graeae/
 Requirements: JDK 17 or newer (JDK 21 used here), Android SDK 36 (`compileSdk`/`targetSdk` 36,
 `minSdk` 26), and a device or emulator running Android 8.0 or newer.
 
+Native libraries are stored uncompressed (`useLegacyPackaging = false`) and every `.so` has
+16 KB-aligned `LOAD` segments (MediaPipe Tasks 0.10.35), so the app runs on 16 KB-page devices
+(Android 15+ / Pixel 9 on Android 17) without the "isn't 16 KB compatible" warning.
+
 ```bash
 ./gradlew assembleDebug          # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew testDebugUnitTest      # iris features, calibration, filter, session, error reporter
@@ -59,8 +63,10 @@ device it enters the calibration overlay, otherwise it checks the visible camera
 2. Tap **Initiate Neural Calibration**. The screen shows "Starting camera…" until the camera is
    bound, then the five calibration dots in order (top-left, top-right, bottom-right, bottom-left,
    centre). Hold your gaze on each dot until its ring fills.
-3. If the calibration is rejected (not enough eye movement, points disagree, inverted direction)
-   the reason is shown and calibration restarts from the first dot.
+3. If no face is found for about 1.5 s, the overlay says "No face detected — hold the phone at
+   arm's length in even light." (or "Eyes closed — look at the dot."). If the calibration is
+   rejected (not enough eye movement, points disagree, inverted direction) the reason is shown and
+   calibration restarts from the first dot.
 4. Once calibrated, the pointer follows your gaze. **Terminate Tracking** or **Cancel** stops the
    camera.
 

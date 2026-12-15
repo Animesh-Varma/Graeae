@@ -47,6 +47,11 @@ class GazeUiSmokeTest {
             .fetchSemanticsNodes().isNotEmpty()
         if (calibrating) {
             compose.onNodeWithText("Point 1 of 5 — hold your gaze for the ring to fill.").assertIsDisplayed()
+            // The emulated front feed has no face, so the guidance must surface after the grace period.
+            compose.waitUntil(timeoutMillis = 6_000) {
+                compose.onAllNodesWithText("No face detected", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
             compose.onNodeWithText("Cancel").performClick()
         } else {
             // The error state must not be mistaken for calibration.
