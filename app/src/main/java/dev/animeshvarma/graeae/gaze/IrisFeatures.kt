@@ -14,13 +14,16 @@ data class GazeSample(
 )
 
 /**
- * Turns the 478 MediaPipe face landmarks into a 2-D iris-ratio vector.
+ * Turns the 478 MediaPipe face landmarks into a 2-D iris vector.
  *
- * Uses the iris centre of each eye relative to that eye's corners and lids:
- * the iris is projected onto the corner-to-corner axis for the horizontal
- * ratio, and placed between the upper/lower lid for the vertical ratio. Both
- * eyes are averaged. Returns null when the face landmarks are missing or the
- * eye geometry is degenerate.
+ * Both features are measured relative to the eye-corner line (corners 33/133
+ * and 362/263), not the eyelids, so blinking or squinting does not move them:
+ *  - [GazeSample.gx]: horizontal projection of the iris centre onto the
+ *    corner-to-corner axis, as a fraction of that axis;
+ *  - [GazeSample.gy]: signed perpendicular offset of the iris centre from the
+ *    corner line, in units of inter-corner distance; positive is image-down.
+ * Both eyes are averaged. Returns null when the face landmarks are missing or
+ * the eye geometry is degenerate.
  */
 object IrisFeatures {
     private const val RIGHT_IRIS = 468
@@ -29,17 +32,16 @@ object IrisFeatures {
     private data class Eye(
         val iris: Int,
         val cornerA: Int,
-        val cornerB: Int,
-        val upperLid: Int,
-        val lowerLid: Int
+        val cornerB: Int
     )
 
     private val EYES = listOf(
-        Eye(iris = RIGHT_IRIS, cornerA = 33, cornerB = 133, upperLid = 159, lowerLid = 145),
-        Eye(iris = LEFT_IRIS, cornerA = 362, cornerB = 263, upperLid = 386, lowerLid = 374)
+        Eye(iris = RIGHT_IRIS, cornerA = 33, cornerB = 133),
+        Eye(iris = LEFT_IRIS, cornerA = 362, cornerB = 263)
     )
 
     private const val MIN_EYE_EXTENT = 1e-4f
+    private const val MIN_AXIS_LEN2 = MIN_EYE_EXTENT * MIN_EYE_EXTENT
     const val DEFAULT_BLINK_THRESHOLD = 0.55f
 
     fun extract(
@@ -56,22 +58,24 @@ object IrisFeatures {
             val a = landmarks[eye.cornerA]
             val b = landmarks[eye.cornerB]
             val iris = landmarks[eye.iris]
-            val upper = landmarks[eye.upperLid]
-            val lower = landmarks[eye.lowerLid]
 
-            // Order the corners left-to-right in image space so the ratio grows with image-x.
+            // Order the corners left-to-right in image space so the horizontal
+            // ratio grows with image-x and the normal points image-down.
             val left = if (a.x <= b.x) a else b
             val right = if (a.x <= b.x) b else a
             val axisX = right.x - left.x
             val axisY = right.y - left.y
             val axisLen2 = axisX * axisX + axisY * axisY
-            if (axisLen2 < MIN_EYE_EXTENT * MIN_EYE_EXTENT) continue
+            if (axisLen2 < MIN_AXIS_LEN2) continue
 
-            val t = ((iris.x - left.x) * axisX + (iris.y - left.y) * axisY) / axisLen2
-            val eyeHeight = lower.y - upper.y
-            if (eyeHeight < MIN_EYE_EXTENT) continue
-            val v = (iris.y - upper.y) / eyeHeight
-            if (t < -0.25f || t > 1.25f || v < -0.25f || v > 1.25f) continue
+            val dx = iris.x - left.x
+            val dy = iris.y - left.y
+            val t = (dx * axisX + dy * axisY) / axisLen2
+            // Prepared cross product: positive when the iris is below the corner
+            // line (image y grows downward); normalised by |axis|^2 gives units
+            // of eye width.
+            val v = (axisX * dy - axisY * dx) / axisLen2
+            if (t < -0.25f || t > 1.25f || v < -0.75f || v > 0.75f) continue
 
             sumX += t
             sumY += v

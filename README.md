@@ -15,15 +15,20 @@ network permission and no cloud component.
    frame is rotated upright and **not** mirrored.
 2. **Face landmarks** — MediaPipe Face Landmarker (local `face_landmarker.task` asset, MediaPipe
    Tasks 0.10.35) in `LIVE_STREAM` mode, one face, blendshapes on.
-3. **Iris features** — the iris centres (landmarks 468/473) are measured against each eye's corners
-   and lids and averaged across both eyes into a 2-D gaze feature. Eye-blink blendshapes gate
-   validity.
-4. **Five-point calibration** — the user looks at the four corners (10% inset) and the centre. A
+3. **Iris features** — the iris centres (landmarks 468/473) are measured against each eye's
+   corner-to-corner line (corners 33/133 and 362/263) and averaged across both eyes: the horizontal
+   projection along that line and the signed perpendicular offset from it (positive image-down),
+   both in units of eye width. Eyelids are not used, so blinking or squinting does not move the
+   feature. Eye-blink blendshapes gate validity.
+4. **Five-point calibration** — the user looks at the four corners (10% inset) and the centre. For
+   each point the session discards 15 settle frames, captures 45, averages them with 20% trimmed
+   tails, and retakes the point (with a "Hold still" hint) if the trimmed spread exceeds 0.08. A
    ridge least-squares affine map (λ = 1e-3) turns iris features into screen pixels. The centre
    sample is stored; the solve is rejected only if the centre/corner residuals are too large. No
    slope sign is assumed: the map is fitted to the real screen targets, so a mirrored live front
-   buffer simply fits with a positive x slope. Failures are logged with `GraeaeML` diagnostics
-   (points, coefficients, residuals) and stay on screen until **Retry calibration** is tapped.
+   buffer simply fits with a positive x slope. Per-point and solve diagnostics (points, coefficients,
+   residuals, limits) are logged under `GraeaeML`; failures stay on screen until **Retry
+   calibration** is tapped.
 5. **Filtering and gating** — a single One Euro filter smooths screen coordinates. With no face the
    pointer holds for 300 ms, then pauses with a hint; closed eyes hold for up to 500 ms; a missing
    face is never mapped to (0, 0).

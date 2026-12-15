@@ -1,5 +1,6 @@
 package dev.animeshvarma.graeae.gaze
 
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -74,7 +75,9 @@ object GazeCalibrator {
         if (rangeGx < MIN_FEATURE_RANGE || rangeGy < MIN_FEATURE_RANGE) {
             return CalibrationResult.Failure(
                 "not enough eye movement — look at each dot and hold it",
-                diagnostics = "rangeGx=%.4f rangeGy=%.4f meanGx=%.4f meanGy=%.4f".format(
+                diagnostics = String.format(
+                    Locale.US,
+                    "rangeGx=%.4f rangeGy=%.4f meanGx=%.4f meanGy=%.4f",
                     rangeGx, rangeGy, meanGx, meanGy
                 )
             )
@@ -115,12 +118,14 @@ object GazeCalibrator {
         // The mapping is fitted from captured features to the actual screen targets,
         // so its slopes already reflect the live camera's mirroring/orientation.
         // Only fit quality matters; no slope-sign assumption is enforced.
-        val diagnostics = "coeffX=[%.6f, %.6f, %.2f] coeffY=[%.6f, %.6f, %.2f] " +
-            "centreResidual=%.1fpx maxResidual=%.1fpx (limits %.1f/%.1f)".format(
-                coefX[0], coefX[1], coefX[2], coefY[0], coefY[1], coefY[2],
-                centreResidual, maxResidual,
-                CENTRE_RESIDUAL_FRACTION * minDim, MAX_RESIDUAL_FRACTION * minDim
-            )
+        val diagnostics = String.format(
+            Locale.US,
+            "coeffX=[%.6f, %.6f, %.2f] coeffY=[%.6f, %.6f, %.2f] " +
+                "centreResidual=%.1fpx maxResidual=%.1fpx (limits %.1f/%.1f)",
+            coefX[0], coefX[1], coefX[2], coefY[0], coefY[1], coefY[2],
+            centreResidual, maxResidual,
+            CENTRE_RESIDUAL_FRACTION * minDim, MAX_RESIDUAL_FRACTION * minDim
+        )
         if (centreResidual > CENTRE_RESIDUAL_FRACTION * minDim) {
             return CalibrationResult.Failure("the centre point does not fit — retry calibration", diagnostics)
         }

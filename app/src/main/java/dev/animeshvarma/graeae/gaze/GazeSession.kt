@@ -1,6 +1,7 @@
 package dev.animeshvarma.graeae.gaze
 
 import android.util.Log
+import java.util.Locale
 import dev.animeshvarma.graeae.model.CalibrationStep
 import dev.animeshvarma.graeae.model.TrackingStatus
 
@@ -27,8 +28,9 @@ data class GazeState(
 class GazeSession(
     screenWidthPx: Float = 1080f,
     screenHeightPx: Float = 2400f,
-    private val discardPerPoint: Int = 10,
-    private val capturePerPoint: Int = 30,
+    private val discardPerPoint: Int = 15,
+    private val capturePerPoint: Int = 45,
+    private val maxCaptureSpread: Float = 0.08f,
     private val holdMs: Long = 300L,
     private val staleMs: Long = 500L,
     private val eyesClosedHoldMs: Long = 500L
@@ -42,8 +44,9 @@ class GazeSession(
 
     private var discarded = 0
     private var captured = 0
-    private var sumGx = 0f
-    private var sumGy = 0f
+    private val capturedGx = ArrayList<Float>(64)
+    private val capturedGy = ArrayList<Float>(64)
+    private var holdHintActive = false
     private var lastValidMs = 0L
     private var lastCalibrationValidMs = -1L
 
@@ -64,6 +67,7 @@ class GazeSession(
             calibration = null
             calibrationPoints.clear()
             resetPointCounters()
+            holdHintActive = false
             state = GazeState(message = "Screen changed — calibrate again.")
         }
         return wasActive
@@ -75,6 +79,7 @@ class GazeSession(
         calibration = null
         filter.reset()
         resetPointCounters()
+        holdHintActive = false
         lastValidMs = 0L
         lastCalibrationValidMs = -1L
         state = GazeState(
@@ -102,6 +107,7 @@ class GazeSession(
         calibration = null
         calibrationPoints.clear()
         resetPointCounters()
+        holdHintActive = false
         state = GazeState()
         return state
     }
@@ -116,6 +122,7 @@ class GazeSession(
         calibration = null
         calibrationPoints.clear()
         resetPointCounters()
+        holdHintActive = false
         lastCalibrationValidMs = -1L
         state = GazeState(
             status = TrackingStatus.CALIBRATING,
@@ -146,7 +153,7 @@ class GazeSession(
         when (state.status) {
             TrackingStatus.CALIBRATING -> {
                 if (lastCalibrationValidMs < 0L) lastCalibrationValidMs = nowMs
-                if (nowMs - lastCalibrationValidMs >= HINT_MS && state.calibrationHint == null) {
+                if (nowMs - lastCalibrationValidMs >= HINT_MS && state.calibrationHint == null && !holdHintActive) {
                     state = state.copy(calibrationHint = NO_FACE_HINT)
                 }
             }
@@ -181,22 +188,42 @@ class GazeSession(
         }
         if (state.calibrationError != null) return state
         lastCalibrationValidMs = nowMs
-        if (state.calibrationHint != null) state = state.copy(calibrationHint = null)
+        if (state.calibrationHint != null && !holdHintActive) state = state.copy(calibrationHint = null)
 
         if (discarded < discardPerPoint) {
             discarded++
             return state
         }
-        sumGx += sample.gx
-        sumGy += sample.gy
+        capturedGx += sample.gx
+        capturedGy += sample.gy
         captured++
         val progress = captured.toFloat() / capturePerPoint.toFloat()
         state = state.copy(progress = progress.coerceIn(0f, 1f))
         if (captured < capturePerPoint) return state
 
-        val avgGx = sumGx / captured
-        val avgGy = sumGy / captured
         val step = state.calibrationStep
+        val (avgGx, spreadGx) = trimmedMean(capturedGx)
+        val (avgGy, spreadGy) = trimmedMean(capturedGy)
+        val sampleCount = capturedGx.size
+        val pointLog = String.format(
+            Locale.US,
+            "Calibration point %s: gx=%.4f gy=%.4f samples=%d spreadGx=%.4f spreadGy=%.4f",
+            step.name, avgGx, avgGy, sampleCount, spreadGx, spreadGy
+        )
+        if (spreadGx > maxCaptureSpread || spreadGy > maxCaptureSpread) {
+            // The gaze moved within the capture window; take this point again
+            // instead of fitting a corrupted sample.
+            Log.i("GraeaeML", "$pointLog -> unstable, recapturing")
+            resetPointCounters()
+            holdHintActive = true
+            state = state.copy(
+                progress = 0f,
+                calibrationHint = HOLD_HINT
+            )
+            return state
+        }
+        Log.i("GraeaeML", pointLog)
+        holdHintActive = false
         val target = targetFor(step)
         if (target != null) {
             calibrationPoints += CalibrationPoint(avgGx, avgGy, target.first, target.second)
@@ -217,10 +244,11 @@ class GazeSession(
         return state
     }
 
+
     private fun finishCalibration(nowMs: Long): GazeState {
         val result = GazeCalibrator.solve(calibrationPoints, screenWidthPx, screenHeightPx)
         val pointsLog = calibrationPoints.joinToString(prefix = "[", postfix = "]") {
-            "(gx=%.3f,gy=%.3f->x=%.0f,y=%.0f)".format(it.gx, it.gy, it.screenX, it.screenY)
+            String.format(Locale.US, "(gx=%.4f,gy=%.4f->x=%.0f,y=%.0f)", it.gx, it.gy, it.screenX, it.screenY)
         }
         return when (result) {
             is CalibrationResult.Success -> {
@@ -297,16 +325,28 @@ class GazeSession(
         return state
     }
 
-    private companion object {
+    internal companion object {
         const val HINT_MS = 1_500L
         const val NO_FACE_HINT = "No face detected — hold the phone at arm's length in even light."
+        const val HOLD_HINT = "Hold still — keep looking at the dot."
+
+        /** Trimmed mean (20% cut from each tail) and the remaining spread per axis. */
+        fun trimmedMean(values: List<Float>): Pair<Float, Float> {
+            if (values.isEmpty()) return 0f to 0f
+            val sorted = values.sorted()
+            val trim = (sorted.size * 20 / 100).coerceAtMost((sorted.size - 1) / 2)
+            val kept = sorted.subList(trim, sorted.size - trim)
+            var sum = 0.0
+            for (v in kept) sum += v
+            return (sum / kept.size).toFloat() to (kept.last() - kept.first())
+        }
     }
 
     private fun resetPointCounters() {
         discarded = 0
         captured = 0
-        sumGx = 0f
-        sumGy = 0f
+        capturedGx.clear()
+        capturedGy.clear()
     }
 
     private fun targetFor(step: CalibrationStep): Pair<Float, Float>? = when (step) {

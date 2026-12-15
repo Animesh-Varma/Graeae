@@ -22,7 +22,7 @@ class GazeSessionTest {
     private fun feedPoint(session: GazeSession, screenX: Float, screenY: Float, startMs: Long): Long {
         val (gx, gy) = featureForScreen(screenX, screenY)
         var t = startMs
-        repeat(40) {
+        repeat(60) {
             session.onSample(GazeSample(gx, gy), t)
             t += 33
         }
@@ -100,10 +100,10 @@ class GazeSessionTest {
         repeat(20) { session.onSample(GazeSample(0.5f, 0.5f, eyesOpen = false), it * 33L) }
         assertEquals(0f, session.state.progress, 0.001f)
 
-        repeat(10) { session.onSample(GazeSample(0.5f, 0.5f), it * 33L) } // discarded
+        repeat(15) { session.onSample(GazeSample(0.5f, 0.5f), it * 33L) } // discarded
         assertEquals(0f, session.state.progress, 0.001f)
-        repeat(15) { session.onSample(GazeSample(0.5f, 0.5f), it * 33L) }
-        assertEquals(0.5f, session.state.progress, 0.02f)
+        repeat(22) { session.onSample(GazeSample(0.5f, 0.5f), it * 33L) }
+        assertEquals(22f / 45f, session.state.progress, 0.02f)
     }
 
     @Test
@@ -150,7 +150,7 @@ class GazeSessionTest {
         var t = 0L
         // Identical features at every target: no eye movement.
         repeat(5) {
-            repeat(40) {
+            repeat(60) {
                 session.onSample(GazeSample(0.5f, 0.5f), t)
                 t += 33
             }
@@ -205,7 +205,7 @@ class GazeSessionTest {
             0.50f to 0.50f
         )
         for (i in targets.indices) {
-            repeat(40) {
+            repeat(60) {
                 session.onSample(GazeSample(features[i].first, features[i].second), t)
                 t += 33
             }
@@ -348,6 +348,43 @@ class GazeSessionTest {
         assertNull(session.state.calibrationHint)
         val hinted = session.onTick(2_600)
         assertTrue(hinted.calibrationHint!!.contains("No face detected"))
+    }
+
+    @Test
+    fun `trimmed mean ignores outlier frames and reports the kept spread`() {
+        val normal = List(37) { 0.60f }
+        val outliers = List(8) { 0.90f }
+        val (mean, spread) = GazeSession.trimmedMean(normal + outliers)
+        // 20% of 45 is trimmed from each tail; the eight 0.9 outliers are dropped.
+        assertEquals(0.60f, mean, 0.001f)
+        assertEquals(0f, spread, 0.0001f)
+    }
+
+    @Test
+    fun `an unstable capture restarts the same point with a hold-still hint`() {
+        val session = newSession()
+        session.start()
+        session.onCameraReady()
+        var t = 0L
+        repeat(15) {
+            session.onSample(GazeSample(0.5f, 0.5f), t) // settle
+            t += 33
+        }
+        // 45 captured samples that swing far more than the 0.08 spread limit.
+        for (i in 0 until 45) {
+            val gx = if (i % 2 == 0) 0.35f else 0.80f
+            session.onSample(GazeSample(gx, 0.5f), t)
+            t += 33
+        }
+        assertEquals(CalibrationStep.TOP_LEFT, session.state.calibrationStep)
+        assertEquals(0f, session.state.progress, 0.001f)
+        assertEquals("Hold still — keep looking at the dot.", session.state.calibrationHint)
+        assertNull(session.state.calibrationError)
+
+        // A stable capture of the same point then advances normally.
+        t = feedPoint(session, 0.1f * width, 0.1f * height, t)
+        assertEquals(CalibrationStep.TOP_RIGHT, session.state.calibrationStep)
+        assertNull(session.state.calibrationHint)
     }
 
     @Test

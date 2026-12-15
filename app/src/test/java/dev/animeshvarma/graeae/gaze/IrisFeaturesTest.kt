@@ -11,29 +11,30 @@ class IrisFeaturesTest {
 
     private fun face(
         rightIris: NormalizedPoint = NormalizedPoint(0.35f, 0.50f),
-        leftIris: NormalizedPoint = NormalizedPoint(0.65f, 0.50f)
+        leftIris: NormalizedPoint = NormalizedPoint(0.65f, 0.50f),
+        lids: Float = 0.03f
     ): MutableList<NormalizedPoint> {
         val points = MutableList(478) { NormalizedPoint(0f, 0f) }
-        // Subject's right eye (image-left in an unmirrored front-camera frame)
+        // Subject's right eye (image-left): corners on the line y = 0.50
         points[33] = NormalizedPoint(0.30f, 0.50f)
         points[133] = NormalizedPoint(0.40f, 0.50f)
-        points[159] = NormalizedPoint(0.35f, 0.47f)
-        points[145] = NormalizedPoint(0.35f, 0.53f)
+        points[159] = NormalizedPoint(0.35f, 0.50f - lids)
+        points[145] = NormalizedPoint(0.35f, 0.50f + lids)
         points[468] = rightIris
         // Subject's left eye (image-right)
         points[362] = NormalizedPoint(0.60f, 0.50f)
         points[263] = NormalizedPoint(0.70f, 0.50f)
-        points[386] = NormalizedPoint(0.65f, 0.47f)
-        points[374] = NormalizedPoint(0.65f, 0.53f)
+        points[386] = NormalizedPoint(0.65f, 0.50f - lids)
+        points[374] = NormalizedPoint(0.65f, 0.50f + lids)
         points[473] = leftIris
         return points
     }
 
     @Test
-    fun `centred irises give the midpoint ratios`() {
+    fun `centred irises on the corner line give the midpoint and zero vertical offset`() {
         val sample = IrisFeatures.extract(face())!!
         assertEquals(0.5f, sample.gx, 0.01f)
-        assertEquals(0.5f, sample.gy, 0.01f)
+        assertEquals(0f, sample.gy, 0.01f)
         assertTrue(sample.eyesOpen)
     }
 
@@ -46,29 +47,68 @@ class IrisFeaturesTest {
             )
         )!!
         assertEquals(0.8f, sample.gx, 0.02f)
-        assertEquals(0.5f, sample.gy, 0.02f)
+        assertEquals(0f, sample.gy, 0.02f)
     }
 
     @Test
-    fun `looking up lowers gy`() {
-        val sample = IrisFeatures.extract(
+    fun `iris below the corner line is positive and above is negative`() {
+        val down = IrisFeatures.extract(
+            face(
+                rightIris = NormalizedPoint(0.35f, 0.53f),
+                leftIris = NormalizedPoint(0.65f, 0.53f)
+            )
+        )!!
+        assertEquals(0.3f, down.gy, 0.02f)
+
+        val up = IrisFeatures.extract(
             face(
                 rightIris = NormalizedPoint(0.35f, 0.47f),
                 leftIris = NormalizedPoint(0.65f, 0.47f)
             )
         )!!
-        assertEquals(0f, sample.gy, 0.02f)
+        assertEquals(-0.3f, up.gy, 0.02f)
+    }
+
+    @Test
+    fun `eyelid movement does not change the vertical feature`() {
+        val relaxed = IrisFeatures.extract(
+            face(
+                rightIris = NormalizedPoint(0.35f, 0.52f),
+                leftIris = NormalizedPoint(0.65f, 0.52f),
+                lids = 0.04f
+            )
+        )!!
+        val squinting = IrisFeatures.extract(
+            face(
+                rightIris = NormalizedPoint(0.35f, 0.52f),
+                leftIris = NormalizedPoint(0.65f, 0.52f),
+                lids = 0.005f
+            )
+        )!!
+        assertEquals(relaxed.gy, squinting.gy, 0.0001f)
+        assertEquals(relaxed.gx, squinting.gx, 0.0001f)
     }
 
     @Test
     fun `both eyes are averaged`() {
         val sample = IrisFeatures.extract(
             face(
-                rightIris = NormalizedPoint(0.36f, 0.50f), // ratio 0.6
-                leftIris = NormalizedPoint(0.68f, 0.50f) // ratio 0.8
+                rightIris = NormalizedPoint(0.36f, 0.50f), // fraction 0.6
+                leftIris = NormalizedPoint(0.68f, 0.50f) // fraction 0.8
             )
         )!!
         assertEquals(0.7f, sample.gx, 0.02f)
+    }
+
+    @Test
+    fun `a rolled corner line keeps the perpendicular sign`() {
+        // Right eye corners tilt down toward image-right; iris below the line.
+        val points = face()
+        points[33] = NormalizedPoint(0.30f, 0.49f)
+        points[133] = NormalizedPoint(0.40f, 0.51f)
+        points[468] = NormalizedPoint(0.35f, 0.54f)
+        val sample = IrisFeatures.extract(points)!!
+        assertTrue("gy=${sample.gy}", sample.gy > 0f)
     }
 
     @Test
@@ -103,17 +143,5 @@ class IrisFeaturesTest {
         val sample = IrisFeatures.extract(points)
         assertNotNull(sample)
         assertEquals(0.8f, sample!!.gx, 0.02f)
-    }
-
-    @Test
-    fun `rotation does not change a ratio because corners are ordered by image position`() {
-        val points = face()
-        // swap the two corner indices: the extractor orders by image-x, not by index
-        val tmp = points[33]
-        points[33] = points[133]
-        points[133] = tmp
-        val sample = IrisFeatures.extract(points)
-        assertNotNull(sample)
-        assertEquals(0.5f, sample!!.gx, 0.01f)
     }
 }
