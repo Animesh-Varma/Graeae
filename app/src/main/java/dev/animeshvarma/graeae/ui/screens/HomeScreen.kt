@@ -161,6 +161,7 @@ fun HomeScreen(
                 widthPx = widthPx,
                 heightPx = heightPx,
                 progress = calibrationProgress,
+                onRetry = { viewModel.retryCalibration() },
                 onCancel = { viewModel.stopTracking() }
             )
 
@@ -380,6 +381,7 @@ private fun CalibrationOverlay(
     widthPx: Float,
     heightPx: Float,
     progress: Float,
+    onRetry: () -> Unit,
     onCancel: () -> Unit
 ) {
     val padX = widthPx * 0.1f
@@ -425,6 +427,15 @@ private fun CalibrationOverlay(
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.weight(1f))
+            if (uiState.calibrationError != null) {
+                Button(
+                    onClick = onRetry,
+                    modifier = Modifier.fillMaxWidth().height(56.dp)
+                ) {
+                    Text("Retry calibration", fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             OutlinedButton(
                 onClick = onCancel,
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary),

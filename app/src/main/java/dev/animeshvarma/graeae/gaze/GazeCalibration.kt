@@ -13,14 +13,16 @@ data class CalibrationPoint(
 
 sealed interface CalibrationResult {
     data class Success(val calibration: GazeCalibration) : CalibrationResult
-    data class Failure(val reason: String) : CalibrationResult
+    data class Failure(val reason: String, val diagnostics: String = "") : CalibrationResult
 }
 
 /**
- * Affine map from normalised iris features to screen pixels (front camera,
- * unmirrored analysis frame). Screen space is the display as the user sees it,
- * so the horizontal slope is negative: looking to the user's left moves the
- * iris toward image-right (larger gx) while the screen target is to the left.
+ * Affine map from normalised iris features to screen pixels.
+ *
+ * The map is fitted directly from captured features to the known screen targets,
+ * so its slopes carry whatever mirroring/orientation the live camera actually
+ * has (a mirrored front buffer simply yields a positive x slope). No sign
+ * convention is assumed; residual size is the quality gate.
  */
 class GazeCalibration internal constructor(
     private val ax: Double,
@@ -34,7 +36,8 @@ class GazeCalibration internal constructor(
     private val rangeGx: Double,
     private val rangeGy: Double,
     val centreResidualPx: Double,
-    val maxResidualPx: Double
+    val maxResidualPx: Double,
+    val diagnostics: String = ""
 ) {
     fun map(gx: Float, gy: Float): Pair<Float, Float> {
         val u = (gx - meanGx) / rangeGx
@@ -69,7 +72,12 @@ object GazeCalibrator {
         val rangeGx = points.maxOf { it.gx.toDouble() } - points.minOf { it.gx.toDouble() }
         val rangeGy = points.maxOf { it.gy.toDouble() } - points.minOf { it.gy.toDouble() }
         if (rangeGx < MIN_FEATURE_RANGE || rangeGy < MIN_FEATURE_RANGE) {
-            return CalibrationResult.Failure("not enough eye movement — look at each dot and hold it")
+            return CalibrationResult.Failure(
+                "not enough eye movement — look at each dot and hold it",
+                diagnostics = "rangeGx=%.4f rangeGy=%.4f meanGx=%.4f meanGy=%.4f".format(
+                    rangeGx, rangeGy, meanGx, meanGy
+                )
+            )
         }
 
         val ata = Array(3) { DoubleArray(3) }
@@ -104,20 +112,20 @@ object GazeCalibrator {
         }
 
         val minDim = minOf(screenWidthPx, screenHeightPx).toDouble()
+        // The mapping is fitted from captured features to the actual screen targets,
+        // so its slopes already reflect the live camera's mirroring/orientation.
+        // Only fit quality matters; no slope-sign assumption is enforced.
+        val diagnostics = "coeffX=[%.6f, %.6f, %.2f] coeffY=[%.6f, %.6f, %.2f] " +
+            "centreResidual=%.1fpx maxResidual=%.1fpx (limits %.1f/%.1f)".format(
+                coefX[0], coefX[1], coefX[2], coefY[0], coefY[1], coefY[2],
+                centreResidual, maxResidual,
+                CENTRE_RESIDUAL_FRACTION * minDim, MAX_RESIDUAL_FRACTION * minDim
+            )
         if (centreResidual > CENTRE_RESIDUAL_FRACTION * minDim) {
-            return CalibrationResult.Failure("the centre point does not fit — retry calibration")
+            return CalibrationResult.Failure("the centre point does not fit — retry calibration", diagnostics)
         }
         if (maxResidual > MAX_RESIDUAL_FRACTION * minDim) {
-            return CalibrationResult.Failure("the corner points disagree — retry calibration")
-        }
-        // Front camera, unmirrored upright frame, screen as the user sees it:
-        // image-right (gx up) is the user's left, so screen x must fall as gx rises;
-        // image-down (gy up) is screen y up-down, so screen y must rise with gy.
-        if (coefX[0] >= 0.0) {
-            return CalibrationResult.Failure("horizontal direction is inverted — retry calibration")
-        }
-        if (coefY[1] <= 0.0) {
-            return CalibrationResult.Failure("vertical direction is inverted — retry calibration")
+            return CalibrationResult.Failure("the corner points disagree — retry calibration", diagnostics)
         }
         return CalibrationResult.Success(
             GazeCalibration(
@@ -126,7 +134,8 @@ object GazeCalibrator {
                 meanGx = meanGx, meanGy = meanGy,
                 rangeGx = rangeGx, rangeGy = rangeGy,
                 centreResidualPx = centreResidual,
-                maxResidualPx = maxResidual
+                maxResidualPx = maxResidual,
+                diagnostics = diagnostics
             )
         )
     }

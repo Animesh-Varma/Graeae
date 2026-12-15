@@ -92,12 +92,34 @@ class GazeCalibratorTest {
     }
 
     @Test
-    fun `mirrored calibration data fails the direction check`() {
-        // Swap the horizontal features: looking left would now report the right-eye side.
+    fun `mirrored horizontal features still calibrate to the same targets`() {
+        // Swap the horizontal features: the live front buffer may be mirrored, so the
+        // fitted x slope is positive. The affine was fitted to the real screen targets,
+        // so it is valid and must not be rejected.
         val mirrored = synthetic(tl = 0.25f to 0.30f, tr = 0.75f to 0.30f, br = 0.75f to 0.70f, bl = 0.25f to 0.70f)
-        val result = GazeCalibrator.solve(mirrored, width, height)
+        val calibration = success(mirrored)
+        val (tlX, tlY) = calibration.map(0.25f, 0.30f)
+        assertEquals(108f, tlX, 2f)
+        assertEquals(240f, tlY, 2f)
+        val (trX, _) = calibration.map(0.75f, 0.30f)
+        assertEquals(972f, trX, 2f)
+    }
+
+    @Test
+    fun `vertically inverted features also calibrate when residuals fit`() {
+        val invertedY = synthetic(tl = 0.75f to 0.70f, tr = 0.25f to 0.70f, br = 0.25f to 0.30f, bl = 0.75f to 0.30f)
+        val calibration = success(invertedY)
+        assertEquals(240f, calibration.map(0.75f, 0.70f).second, 2f)
+        assertEquals(2160f, calibration.map(0.75f, 0.30f).second, 2f)
+    }
+
+    @Test
+    fun `failure diagnostics carry the fitted coefficients and residuals`() {
+        val bad = synthetic().mapIndexed { i, p -> if (i == 4) p.copy(screenX = p.screenX + 200f) else p }
+        val result = GazeCalibrator.solve(bad, width, height)
         assertTrue(result is CalibrationResult.Failure)
-        assertTrue((result as CalibrationResult.Failure).reason.contains("horizontal direction"))
+        val diagnostics = (result as CalibrationResult.Failure).diagnostics
+        assertTrue("diagnostics=$diagnostics", diagnostics.contains("coeffX=") && diagnostics.contains("centreResidual="))
     }
 
     @Test

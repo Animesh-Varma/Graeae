@@ -20,8 +20,10 @@ network permission and no cloud component.
    validity.
 4. **Five-point calibration** — the user looks at the four corners (10% inset) and the centre. A
    ridge least-squares affine map (λ = 1e-3) turns iris features into screen pixels. The centre
-   sample is stored; the solve is rejected if the centre/corner residuals are too large or if the
-   direction check fails (screen x must fall as image-x rises on an unmirrored front frame).
+   sample is stored; the solve is rejected only if the centre/corner residuals are too large. No
+   slope sign is assumed: the map is fitted to the real screen targets, so a mirrored live front
+   buffer simply fits with a positive x slope. Failures are logged with `GraeaeML` diagnostics
+   (points, coefficients, residuals) and stay on screen until **Retry calibration** is tapped.
 5. **Filtering and gating** — a single One Euro filter smooths screen coordinates. With no face the
    pointer holds for 300 ms, then pauses with a hint; closed eyes hold for up to 500 ms; a missing
    face is never mapped to (0, 0).
@@ -65,8 +67,8 @@ device it enters the calibration overlay, otherwise it checks the visible camera
    centre). Hold your gaze on each dot until its ring fills.
 3. If no face is found for about 1.5 s, the overlay says "No face detected — hold the phone at
    arm's length in even light." (or "Eyes closed — look at the dot."). If the calibration is
-   rejected (not enough eye movement, points disagree, inverted direction) the reason is shown and
-   calibration restarts from the first dot.
+   rejected (not enough eye movement, centre/corner residuals too large) the reason is held on
+   screen and a **Retry calibration** button restarts the five points.
 4. Once calibrated, the pointer follows your gaze. **Terminate Tracking** or **Cancel** stops the
    camera.
 

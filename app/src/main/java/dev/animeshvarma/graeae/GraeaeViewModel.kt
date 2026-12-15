@@ -46,6 +46,11 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
         startTicker()
     }
 
+    fun retryCalibration() {
+        apply(session.retryCalibration())
+        startTicker()
+    }
+
     fun stopTracking() {
         stopTicker()
         apply(session.stop())

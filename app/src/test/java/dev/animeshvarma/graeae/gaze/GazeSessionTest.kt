@@ -143,7 +143,7 @@ class GazeSessionTest {
     }
 
     @Test
-    fun `bad calibration restarts with a visible reason`() {
+    fun `a failed calibration holds its reason until retry`() {
         val session = newSession()
         session.start()
         session.onCameraReady()
@@ -154,15 +154,69 @@ class GazeSessionTest {
                 session.onSample(GazeSample(0.5f, 0.5f), t)
                 t += 33
             }
-            if (session.state.status == TrackingStatus.CALIBRATING && session.state.calibrationStep != CalibrationStep.TOP_LEFT) {
-                // keep going through the points
-            }
         }
         assertEquals(TrackingStatus.CALIBRATING, session.state.status)
         assertEquals(CalibrationStep.TOP_LEFT, session.state.calibrationStep)
         val error = session.state.calibrationError
         assertNotNull(error)
         assertTrue("error=$error", error!!.contains("eye movement"))
+        assertTrue(session.state.message.contains("Retry calibration"))
+
+        // More samples do not silently restart or clear the failure.
+        repeat(80) {
+            session.onSample(GazeSample(0.7f, 0.3f), t)
+            t += 33
+        }
+        assertEquals(CalibrationStep.TOP_LEFT, session.state.calibrationStep)
+        assertEquals(error, session.state.calibrationError)
+        assertNull(session.state.pointerX)
+
+        // Explicit retry clears the reason and starts point 1 again.
+        val retried = session.retryCalibration()
+        assertEquals(TrackingStatus.CALIBRATING, retried.status)
+        assertEquals(CalibrationStep.TOP_LEFT, retried.calibrationStep)
+        assertNull(retried.calibrationError)
+        assertTrue(retried.message.contains("Look at the dot"))
+
+        t = feedPoint(session, 0.1f * width, 0.1f * height, t)
+        assertEquals(CalibrationStep.TOP_RIGHT, session.state.calibrationStep)
+        assertNull(session.state.calibrationError)
+    }
+
+    @Test
+    fun `mirrored live features calibrate and track the same screen points`() {
+        val session = newSession()
+        session.start()
+        session.onCameraReady()
+        var t = 0L
+        // Mirrored horizontal features: looking at the left target reports the right-eye side.
+        val targets = listOf(
+            0.1f * width to 0.1f * height,
+            0.9f * width to 0.1f * height,
+            0.9f * width to 0.9f * height,
+            0.1f * width to 0.9f * height,
+            0.5f * width to 0.5f * height
+        )
+        val features = listOf(
+            0.25f to 0.30f,
+            0.75f to 0.30f,
+            0.75f to 0.70f,
+            0.25f to 0.70f,
+            0.50f to 0.50f
+        )
+        for (i in targets.indices) {
+            repeat(40) {
+                session.onSample(GazeSample(features[i].first, features[i].second), t)
+                t += 33
+            }
+        }
+        assertEquals(TrackingStatus.TRACKING, session.state.status)
+        assertNull(session.state.calibrationError)
+
+        val state = session.onSample(GazeSample(0.25f, 0.30f), t)
+        assertEquals(TrackingStatus.TRACKING, state.status)
+        assertEquals(108f, state.pointerX!!, 6f)
+        assertEquals(240f, state.pointerY!!, 6f)
     }
 
     @Test
@@ -232,34 +286,6 @@ class GazeSessionTest {
         assertEquals(TrackingStatus.FACE_LOST, stillClosed.status)
         assertNull(stillClosed.pointerX)
         assertTrue(stillClosed.message.contains("Eyes not visible"))
-    }
-
-    @Test
-    fun `retry clears the previous calibration error and shows guidance again`() {
-        val session = newSession()
-        session.start()
-        session.onCameraReady()
-        var t = 0L
-        // Identical features at all five targets: forced "not enough eye movement" failure.
-        repeat(5) {
-            repeat(40) {
-                session.onSample(GazeSample(0.5f, 0.5f), t)
-                t += 33
-            }
-        }
-        assertNotNull(session.state.calibrationError)
-        assertEquals(CalibrationStep.TOP_LEFT, session.state.calibrationStep)
-
-        // First valid retry sample: the error is cleared before the point is captured.
-        session.onSample(GazeSample(0.6f, 0.4f), t)
-        assertNull(session.state.calibrationError)
-        assertTrue(session.state.message.contains("Look at the dot"))
-
-        // One full retry point advances to TOP_RIGHT with guidance, not the old failure.
-        t = feedPoint(session, 0.1f * width, 0.1f * height, t)
-        assertEquals(CalibrationStep.TOP_RIGHT, session.state.calibrationStep)
-        assertNull(session.state.calibrationError)
-        assertTrue(session.state.message.contains("Look at the dot and hold your gaze"))
     }
 
     @Test

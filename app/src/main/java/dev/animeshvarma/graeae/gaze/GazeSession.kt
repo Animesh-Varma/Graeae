@@ -1,5 +1,6 @@
 package dev.animeshvarma.graeae.gaze
 
+import android.util.Log
 import dev.animeshvarma.graeae.model.CalibrationStep
 import dev.animeshvarma.graeae.model.TrackingStatus
 
@@ -105,6 +106,26 @@ class GazeSession(
         return state
     }
 
+    /**
+     * Clears a failed calibration and starts the points again. Samples are
+     * ignored while [GazeState.calibrationError] is set, so the reason stays
+     * visible until the user asks for another attempt.
+     */
+    fun retryCalibration(): GazeState {
+        if (state.status != TrackingStatus.CALIBRATING || state.calibrationError == null) return state
+        calibration = null
+        calibrationPoints.clear()
+        resetPointCounters()
+        lastCalibrationValidMs = -1L
+        state = GazeState(
+            status = TrackingStatus.CALIBRATING,
+            calibrationStep = CalibrationStep.TOP_LEFT,
+            progress = 0f,
+            message = "Look at the dot and hold your gaze."
+        )
+        return state
+    }
+
     fun fail(message: String): GazeState {
         state = GazeState(status = TrackingStatus.ERROR, message = message)
         return state
@@ -158,12 +179,9 @@ class GazeSession(
             }
             return state
         }
+        if (state.calibrationError != null) return state
         lastCalibrationValidMs = nowMs
         if (state.calibrationHint != null) state = state.copy(calibrationHint = null)
-        if (state.calibrationError != null) {
-            // A retry is under way; the old failure must not stay in place of guidance.
-            state = state.copy(calibrationError = null, message = "Look at the dot and hold your gaze.")
-        }
 
         if (discarded < discardPerPoint) {
             discarded++
@@ -201,11 +219,15 @@ class GazeSession(
 
     private fun finishCalibration(nowMs: Long): GazeState {
         val result = GazeCalibrator.solve(calibrationPoints, screenWidthPx, screenHeightPx)
+        val pointsLog = calibrationPoints.joinToString(prefix = "[", postfix = "]") {
+            "(gx=%.3f,gy=%.3f->x=%.0f,y=%.0f)".format(it.gx, it.gy, it.screenX, it.screenY)
+        }
         return when (result) {
             is CalibrationResult.Success -> {
                 calibration = result.calibration
                 filter.reset()
                 lastValidMs = nowMs
+                Log.i("GraeaeML", "Calibration ok: ${result.calibration.diagnostics}; points=$pointsLog")
                 state = GazeState(
                     status = TrackingStatus.TRACKING,
                     calibrationStep = CalibrationStep.DONE,
@@ -217,11 +239,15 @@ class GazeSession(
             is CalibrationResult.Failure -> {
                 calibration = null
                 calibrationPoints.clear()
+                Log.w(
+                    "GraeaeML",
+                    "Calibration failed: ${result.reason}; ${result.diagnostics}; points=$pointsLog"
+                )
                 state = GazeState(
                     status = TrackingStatus.CALIBRATING,
                     calibrationStep = CalibrationStep.TOP_LEFT,
                     progress = 0f,
-                    message = "Calibration looks off: ${result.reason}.",
+                    message = "Calibration looks off: ${result.reason}. Tap Retry calibration.",
                     calibrationError = result.reason
                 )
                 state

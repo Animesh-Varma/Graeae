@@ -26,6 +26,10 @@ as verified here.
   detected — hold the phone at arm's length in even light."; blink gating shows "Eyes closed — look
   at the dot." Live-camera detection with a real face has not been re-verified on the Pixel 9 after
   the MediaPipe 0.10.35 upgrade.
+- Calibration failures stay on screen until "Retry calibration"; the same reason, averaged points,
+  fitted coefficients and residuals are logged under logcat tag `GraeaeML` ("Calibration failed:"
+  / "Calibration ok:") for diagnosis. Residual limits are centre <= 5% and max <= 15% of
+  `min(W, H)`.
 - MediaPipe's `datatransport` stats logger may print harmless `TransportRuntime ... ACCESS_NETWORK_STATE`
   warnings when connectivity changes; the permission is stripped and no upload is possible.
 
