@@ -42,11 +42,29 @@ class GazeCalibratorTest {
     }
 
     @Test
-    fun `synthetic five-point data recovers the known affine`() {
-        val calibration = success(synthetic())
+    fun `calibration passes exactly through all five points`() {
+        val points = synthetic()
+        val calibration = success(points)
 
-        assertTrue("centre residual ${calibration.centreResidualPx}", calibration.centreResidualPx < 2.0)
-        assertTrue("max residual ${calibration.maxResidualPx}", calibration.maxResidualPx < 2.0)
+        assertEquals(0.0, calibration.centreResidualPx, 0.0)
+        assertEquals(0.0, calibration.maxResidualPx, 0.0)
+
+        val targets = listOf(
+            108f to 240f, 972f to 240f, 972f to 2160f, 108f to 2160f, 540f to 1200f
+        )
+        val features = listOf(
+            0.75f to 0.30f, 0.25f to 0.30f, 0.25f to 0.70f, 0.75f to 0.70f, 0.50f to 0.50f
+        )
+        for (i in features.indices) {
+            val (mx, my) = calibration.map(features[i].first, features[i].second)
+            assertEquals(targets[i].first, mx, 0.5f)
+            assertEquals(targets[i].second, my, 0.5f)
+        }
+    }
+
+    @Test
+    fun `affine-sampled data is reproduced between the calibration points`() {
+        val calibration = success(synthetic())
 
         val probes = listOf(0.6f to 0.4f, 0.5f to 0.5f, 0.3f to 0.65f, 0.75f to 0.3f)
         for ((gx, gy) in probes) {
@@ -79,7 +97,7 @@ class GazeCalibratorTest {
     }
 
     @Test
-    fun `small feature noise is tolerated`() {
+    fun `small feature noise keeps the centre near the middle`() {
         val noisy = synthetic().mapIndexed { i, p ->
             val dx = if (i % 2 == 0) 0.01f else -0.01f
             val dy = if (i % 3 == 0) -0.008f else 0.008f
@@ -89,6 +107,69 @@ class GazeCalibratorTest {
         val (mx, my) = calibration.map(0.5f, 0.5f)
         assertEquals(540f, mx, 60f)
         assertEquals(1200f, my, 60f)
+    }
+
+    @Test
+    fun `live-like nonlinear warp maps each point to its own target`() {
+        // The Pixel 9 shape that broke the global affine: row spans differ and the
+        // centre is off the corner prediction, but every point maps to its target.
+        val points = listOf(
+            CalibrationPoint(0.5324f, -0.0540f, 108f, 219f),
+            CalibrationPoint(0.4971f, -0.0558f, 972f, 219f),
+            CalibrationPoint(0.5031f, -0.0298f, 972f, 1969f),
+            CalibrationPoint(0.5270f, -0.0298f, 108f, 1969f),
+            CalibrationPoint(0.5198f, -0.0468f, 540f, 1094f)
+        )
+        val calibration = success(points)
+        for (p in points) {
+            val (mx, my) = calibration.map(p.gx, p.gy)
+            assertEquals(p.screenX, mx, 0.5f)
+            assertEquals(p.screenY, my, 0.5f)
+        }
+    }
+
+    @Test
+    fun `map is continuous across shared triangle edges`() {
+        val calibration = success(synthetic())
+        // Shared edge between the top triangle and the right triangle runs from
+        // TR (0.25,0.30) to the centre (0.5,0.5); probe just either side of its middle.
+        val edgeMidX = 0.375f
+        val edgeMidY = 0.40f
+        val (ax, ay) = calibration.map(edgeMidX - 0.001f, edgeMidY)
+        val (bx, by) = calibration.map(edgeMidX + 0.001f, edgeMidY)
+        assertEquals(ax, bx, 5f)
+        assertEquals(ay, by, 5f)
+    }
+
+    @Test
+    fun `points outside the quad extrapolate from the nearest triangle`() {
+        val calibration = success(synthetic())
+        val (insideX, insideY) = calibration.map(0.26f, 0.31f)
+        val (outsideX, outsideY) = calibration.map(0.20f, 0.28f)
+        // Same triangle, same direction: extrapolation continues outward, sanely bounded.
+        assertTrue("outside=($outsideX,$outsideY) inside=($insideX,$insideY)", outsideX > insideX)
+        assertTrue(outsideX < 972f + 500f && outsideY < 240f + 500f)
+        assertTrue(outsideX.isFinite() && outsideY.isFinite())
+    }
+
+    @Test
+    fun `centre outside the corner quad is rejected`() {
+        val bad = synthetic(centre = 0.05f to 0.05f)
+        val result = GazeCalibrator.solve(bad, width, height)
+        assertTrue(result is CalibrationResult.Failure)
+        assertTrue((result as CalibrationResult.Failure).reason.contains("outside"))
+    }
+
+    @Test
+    fun `collapsed corners are rejected as degenerate`() {
+        val degenerate = synthetic(
+            tl = 0.5f to 0.5f, tr = 0.5f to 0.5f,
+            br = 0.25f to 0.70f, bl = 0.75f to 0.70f
+        )
+        val result = GazeCalibrator.solve(degenerate, width, height)
+        assertTrue(result is CalibrationResult.Failure)
+        assertTrue((result as CalibrationResult.Failure).reason.contains("Degenerate") ||
+            (result as CalibrationResult.Failure).reason.contains("outside"))
     }
 
     @Test
@@ -114,12 +195,18 @@ class GazeCalibratorTest {
     }
 
     @Test
-    fun `failure diagnostics carry the fitted coefficients and residuals`() {
-        val bad = synthetic().mapIndexed { i, p -> if (i == 4) p.copy(screenX = p.screenX + 200f) else p }
+    fun `failure diagnostics describe the geometry`() {
+        val bad = synthetic(centre = 0.05f to 0.05f)
         val result = GazeCalibrator.solve(bad, width, height)
         assertTrue(result is CalibrationResult.Failure)
         val diagnostics = (result as CalibrationResult.Failure).diagnostics
-        assertTrue("diagnostics=$diagnostics", diagnostics.contains("coeffX=") && diagnostics.contains("centreResidual="))
+        assertTrue("diagnostics=$diagnostics", diagnostics.contains("centre="))
+    }
+
+    @Test
+    fun `success diagnostics describe the exact fit`() {
+        val diagnostics = success(synthetic()).diagnostics
+        assertTrue("diagnostics=$diagnostics", diagnostics.contains("exact fit") && diagnostics.contains("centreInsideQuad=true"))
     }
 
     @Test
@@ -128,16 +215,6 @@ class GazeCalibratorTest {
         val result = GazeCalibrator.solve(flat, width, height)
         assertTrue(result is CalibrationResult.Failure)
         assertTrue((result as CalibrationResult.Failure).reason.contains("eye movement"))
-    }
-
-    @Test
-    fun `centre outlier is rejected by the residual check`() {
-        val bad = synthetic().mapIndexed { i, p ->
-            if (i == 4) p.copy(screenX = p.screenX + 200f) else p
-        }
-        val result = GazeCalibrator.solve(bad, width, height)
-        assertTrue(result is CalibrationResult.Failure)
-        assertTrue((result as CalibrationResult.Failure).reason.contains("centre"))
     }
 
     @Test

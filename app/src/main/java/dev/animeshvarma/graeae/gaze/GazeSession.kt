@@ -28,9 +28,9 @@ data class GazeState(
 class GazeSession(
     screenWidthPx: Float = 1080f,
     screenHeightPx: Float = 2400f,
-    private val discardPerPoint: Int = 15,
-    private val capturePerPoint: Int = 45,
-    private val maxCaptureSpread: Float = 0.08f,
+    private val discardPerPoint: Int = 8,
+    private val capturePerPoint: Int = 30,
+    private val maxCaptureSpread: Float = 0.03f,
     private val holdMs: Long = 300L,
     private val staleMs: Long = 500L,
     private val eyesClosedHoldMs: Long = 500L
@@ -98,7 +98,7 @@ class GazeSession(
             status = TrackingStatus.CALIBRATING,
             calibrationStep = CalibrationStep.TOP_LEFT,
             progress = 0f,
-            message = "Look at the dot and hold your gaze."
+            message = "Keep your head still and hold the phone steady — move only your eyes to the dot."
         )
         return state
     }
@@ -128,7 +128,7 @@ class GazeSession(
             status = TrackingStatus.CALIBRATING,
             calibrationStep = CalibrationStep.TOP_LEFT,
             progress = 0f,
-            message = "Look at the dot and hold your gaze."
+            message = "Keep your head still and hold the phone steady — move only your eyes to the dot."
         )
         return state
     }
@@ -237,7 +237,7 @@ class GazeSession(
         state = state.copy(
             calibrationStep = next,
             progress = 0f,
-            message = "Look at the dot and hold your gaze.",
+            message = "Keep your head still and hold the phone steady — move only your eyes to the dot.",
             calibrationError = null,
             calibrationHint = null
         )

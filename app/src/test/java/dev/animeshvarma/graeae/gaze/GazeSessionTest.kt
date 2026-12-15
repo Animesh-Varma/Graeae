@@ -18,11 +18,11 @@ class GazeSessionTest {
     private fun featureForScreen(x: Float, y: Float): Pair<Float, Float> =
         ((1404f - x) / 1728f) to ((y + 1200f) / 4800f)
 
-    /** Feeds 40 frames (10 discarded, 30 captured) at one calibration target. */
+    /** Feeds 38 frames (8 discarded, 30 captured) at one calibration target. */
     private fun feedPoint(session: GazeSession, screenX: Float, screenY: Float, startMs: Long): Long {
         val (gx, gy) = featureForScreen(screenX, screenY)
         var t = startMs
-        repeat(60) {
+        repeat(38) {
             session.onSample(GazeSample(gx, gy), t)
             t += 33
         }
@@ -100,10 +100,10 @@ class GazeSessionTest {
         repeat(20) { session.onSample(GazeSample(0.5f, 0.5f, eyesOpen = false), it * 33L) }
         assertEquals(0f, session.state.progress, 0.001f)
 
-        repeat(15) { session.onSample(GazeSample(0.5f, 0.5f), it * 33L) } // discarded
+        repeat(8) { session.onSample(GazeSample(0.5f, 0.5f), it * 33L) } // discarded
         assertEquals(0f, session.state.progress, 0.001f)
-        repeat(22) { session.onSample(GazeSample(0.5f, 0.5f), it * 33L) }
-        assertEquals(22f / 45f, session.state.progress, 0.02f)
+        repeat(15) { session.onSample(GazeSample(0.5f, 0.5f), it * 33L) }
+        assertEquals(15f / 30f, session.state.progress, 0.02f)
     }
 
     @Test
@@ -150,7 +150,7 @@ class GazeSessionTest {
         var t = 0L
         // Identical features at every target: no eye movement.
         repeat(5) {
-            repeat(60) {
+            repeat(38) {
                 session.onSample(GazeSample(0.5f, 0.5f), t)
                 t += 33
             }
@@ -176,7 +176,7 @@ class GazeSessionTest {
         assertEquals(TrackingStatus.CALIBRATING, retried.status)
         assertEquals(CalibrationStep.TOP_LEFT, retried.calibrationStep)
         assertNull(retried.calibrationError)
-        assertTrue(retried.message.contains("Look at the dot"))
+        assertTrue(retried.message.contains("move only your eyes"))
 
         t = feedPoint(session, 0.1f * width, 0.1f * height, t)
         assertEquals(CalibrationStep.TOP_RIGHT, session.state.calibrationStep)
@@ -205,7 +205,7 @@ class GazeSessionTest {
             0.50f to 0.50f
         )
         for (i in targets.indices) {
-            repeat(60) {
+            repeat(38) {
                 session.onSample(GazeSample(features[i].first, features[i].second), t)
                 t += 33
             }
@@ -366,12 +366,12 @@ class GazeSessionTest {
         session.start()
         session.onCameraReady()
         var t = 0L
-        repeat(15) {
+        repeat(8) {
             session.onSample(GazeSample(0.5f, 0.5f), t) // settle
             t += 33
         }
-        // 45 captured samples that swing far more than the 0.08 spread limit.
-        for (i in 0 until 45) {
+        // 30 captured samples that swing far more than the 0.03 spread limit.
+        for (i in 0 until 30) {
             val gx = if (i % 2 == 0) 0.35f else 0.80f
             session.onSample(GazeSample(gx, 0.5f), t)
             t += 33

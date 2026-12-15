@@ -404,7 +404,7 @@ private fun CalibrationOverlay(
         ) {
             Spacer(Modifier.height(90.dp))
             Text(
-                text = "Stare directly at the red dot...",
+                text = "Keep your head still and hold the phone steady — move only your eyes to the dot.",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
@@ -416,7 +416,7 @@ private fun CalibrationOverlay(
                 text = when {
                     hint != null -> hint
                     uiState.calibrationError != null -> "Calibration looks off: ${uiState.calibrationError}"
-                    else -> "Point ${uiState.calibrationStep.ordinal + 1} of 5 — hold your gaze for the ring to fill."
+                    else -> "Point ${uiState.calibrationStep.ordinal + 1} of 5 — move only your eyes to the dot and hold your gaze."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (uiState.calibrationError != null || hint != null) {

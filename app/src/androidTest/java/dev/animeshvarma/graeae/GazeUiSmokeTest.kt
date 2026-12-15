@@ -39,14 +39,14 @@ class GazeUiSmokeTest {
         compose.onNodeWithText("Initiate Neural Calibration").performClick()
 
         compose.waitUntil(timeoutMillis = 15_000) {
-            compose.onAllNodesWithText("Stare directly at the red dot...").fetchSemanticsNodes().isNotEmpty() ||
+            compose.onAllNodesWithText("Keep your head still and hold the phone steady", substring = true).fetchSemanticsNodes().isNotEmpty() ||
                 compose.onAllNodesWithText("Try again").fetchSemanticsNodes().isNotEmpty()
         }
 
-        val calibrating = compose.onAllNodesWithText("Stare directly at the red dot...")
+        val calibrating = compose.onAllNodesWithText("Keep your head still and hold the phone steady", substring = true)
             .fetchSemanticsNodes().isNotEmpty()
         if (calibrating) {
-            compose.onNodeWithText("Point 1 of 5 — hold your gaze for the ring to fill.").assertIsDisplayed()
+            compose.onNodeWithText("Point 1 of 5 — move only your eyes to the dot and hold your gaze.").assertIsDisplayed()
             // The emulated front feed has no face, so the guidance must surface after the grace period.
             compose.waitUntil(timeoutMillis = 6_000) {
                 compose.onAllNodesWithText("No face detected", substring = true)
@@ -56,7 +56,7 @@ class GazeUiSmokeTest {
         } else {
             // The error state must not be mistaken for calibration.
             assert(
-                compose.onAllNodesWithText("Stare directly at the red dot...")
+                compose.onAllNodesWithText("Keep your head still and hold the phone steady", substring = true)
                     .fetchSemanticsNodes().isEmpty()
             ) { "calibration overlay must not show when the camera failed to start" }
             // Exactly one visible "Try again" label (unmerged tree catches duplicates inside the button).
