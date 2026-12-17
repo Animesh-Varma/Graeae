@@ -5,9 +5,9 @@ looking and draws a pointer on the screen. Everything is processed on the device
 network permission and no cloud component.
 
 > **Status: pre-PoC, unreleased.** The tracking pipeline, calibration, gating and error handling are
-> implemented and unit-tested, and the UI runs on emulators. Face detection, calibration and pointer
-> accuracy have **not** been verified on a physical front camera with a real face. Read
-> [KNOWN-ISSUES.md](KNOWN-ISSUES.md) before relying on it for anything.
+> implemented and unit-tested. Live tracking was reported working on a Pixel 9 on 2026-12-17;
+> accuracy has not been measured and is not a claim. Read [KNOWN-ISSUES.md](KNOWN-ISSUES.md) before
+> relying on it for anything.
 
 ## How it works
 
@@ -15,29 +15,33 @@ network permission and no cloud component.
    frame is rotated upright and **not** mirrored.
 2. **Face landmarks** — MediaPipe Face Landmarker (local `face_landmarker.task` asset, MediaPipe
    Tasks 0.10.35) in `LIVE_STREAM` mode, one face, blendshapes on.
-3. **Iris features** — the iris centres (landmarks 468/473) are measured against each eye's
-   corner-to-corner line (corners 33/133 and 362/263) and averaged across both eyes: the horizontal
-   projection along that line and the signed perpendicular offset from it (positive image-down),
-   both in units of eye width. Eyelids are not used, so blinking or squinting does not move the
-   feature. Eye-blink blendshapes gate validity.
+3. **Tracking model** — selectable on the home screen and persisted. The default **Iris
+   landmarks** model measures the iris centres (landmarks 468/473) against each eye's
+   corner-to-corner line (corners 33/133 and 362/263), averaged across both eyes: horizontal
+   projection along that line and signed perpendicular offset (positive image-down), both in units
+   of eye width. Eyelids are not used, so blinking or squinting does not move the feature.
+   **Eye blendshapes (experimental)** instead combines MediaPipe's `eyeLook*` scores across both eyes
+   into a 2-D vector; it uses the same calibration and gating pipeline for comparison. Eye-blink
+   blendshapes gate validity in both models.
 4. **Five-point calibration** — the user looks at the four corners (10% inset) and the centre. For
-   each point the session discards 15 settle frames, captures 45, averages them with 20% trimmed
-   tails, and retakes the point (with a "Hold still" hint) if the trimmed spread exceeds 0.08. A
-   ridge least-squares affine map (λ = 1e-3) turns iris features into screen pixels. The centre
-   sample is stored; the solve is rejected only if the centre/corner residuals are too large. No
-   slope sign is assumed: the map is fitted to the real screen targets, so a mirrored live front
-   buffer simply fits with a positive x slope. Per-point and solve diagnostics (points, coefficients,
-   residuals, limits) are logged under `GraeaeML`; failures stay on screen until **Retry
-   calibration** is tapped.
+   each point the session discards 8 settle frames, captures 30, averages them with 20% trimmed
+   tails, and retakes the point (with a "Hold still" hint) if the trimmed spread exceeds 0.03. A
+   piecewise-affine map (four barycentric triangles around the centre sample) maps features to
+   screen pixels exactly through the five points and extrapolates outside the quad from the nearest
+   triangle. Validation rejects only missing or degenerate geometry (range < 0.004, centre outside
+   the corner quad, collapsed triangle). No slope sign is assumed. Diagnostics are logged under
+   `GraeaeML`.
 5. **Filtering and gating** — a single One Euro filter smooths screen coordinates. With no face the
    pointer holds for 300 ms, then pauses with a hint; closed eyes hold for up to 500 ms; a missing
-   face is never mapped to (0, 0).
+   face is never mapped to (0, 0). After face loss, the pointer stays hidden until 5 consecutive
+   mapped samples agree within a bounded range (12% of the screen); the filter then restarts from
+   that point so stale/wild landmarks do not swing the pointer.
 
 ## Project layout
 
 ```
 app/src/main/java/dev/animeshvarma/graeae/
-  gaze/   pure Kotlin: IrisFeatures, GazeCalibration, OneEuroFilter, GazeSession
+  gaze/   pure Kotlin: IrisFeatures, BlendshapeFeatures, GazeCalibration, OneEuroFilter, GazeSession
   ml/     GazeTrackerEngine (CameraX + MediaPipe + iris features), ErrorReporter
   model/  UI state and enums
   ui/     Compose screens and the pointer
@@ -66,7 +70,8 @@ device it enters the calibration overlay, otherwise it checks the visible camera
 
 1. Open the app. The first screen explains why the front camera is needed and asks for permission.
    If access is denied, the card offers **Open settings** and **Try again**; the app re-checks when
-   you return.
+   you return. Choose a **Tracking model** if you want to compare the experimental blendshape model;
+   **Iris landmarks (default)** is selected first.
 2. Tap **Initiate Neural Calibration**. The screen shows "Starting camera…" until the camera is
    bound, then the five calibration dots in order (top-left, top-right, bottom-right, bottom-left,
    centre). Hold your gaze on each dot until its ring fills.
