@@ -46,6 +46,8 @@ class GazeSession(
     private var captured = 0
     private val capturedGx = ArrayList<Float>(64)
     private val capturedGy = ArrayList<Float>(64)
+    private val reacquireX = ArrayList<Float>(8)
+    private val reacquireY = ArrayList<Float>(8)
     private var holdHintActive = false
     private var lastValidMs = 0L
     private var lastCalibrationValidMs = -1L
@@ -78,6 +80,7 @@ class GazeSession(
         calibrationPoints.clear()
         calibration = null
         filter.reset()
+        resetReacquisition()
         resetPointCounters()
         holdHintActive = false
         lastValidMs = 0L
@@ -106,6 +109,8 @@ class GazeSession(
     fun stop(): GazeState {
         calibration = null
         calibrationPoints.clear()
+        filter.reset()
+        resetReacquisition()
         resetPointCounters()
         holdHintActive = false
         state = GazeState()
@@ -158,11 +163,12 @@ class GazeSession(
                 }
             }
             TrackingStatus.TRACKING -> if (gap > holdMs) {
+                resetReacquisition()
                 state = state.copy(
                     status = TrackingStatus.FACE_LOST,
                     pointerX = null,
                     pointerY = null,
-                    message = "Face not found — hold the phone at arm's length in even light."
+                    message = FACE_LOST_MESSAGE
                 )
             }
             TrackingStatus.FACE_LOST -> if (gap > staleMs && !state.message.contains("no camera frames")) {
@@ -287,20 +293,30 @@ class GazeSession(
         val cal = calibration ?: return state
 
         if (sample == null) {
-            if (state.status == TrackingStatus.FACE_LOST) return state
+            if (state.status == TrackingStatus.FACE_LOST) {
+                reacquireX.clear()
+                reacquireY.clear()
+                return state
+            }
             if (nowMs - lastValidMs > holdMs) {
+                resetReacquisition()
                 state = state.copy(
                     status = TrackingStatus.FACE_LOST,
                     pointerX = null,
                     pointerY = null,
-                    message = "Face not found — hold the phone at arm's length in even light."
+                    message = FACE_LOST_MESSAGE
                 )
             }
             return state
         }
 
         if (!sample.eyesOpen) {
+            if (state.status == TrackingStatus.FACE_LOST) {
+                reacquireX.clear()
+                reacquireY.clear()
+            }
             if (nowMs - lastValidMs > eyesClosedHoldMs) {
+                if (state.status != TrackingStatus.FACE_LOST) resetReacquisition()
                 state = state.copy(
                     status = TrackingStatus.FACE_LOST,
                     pointerX = null,
@@ -314,6 +330,55 @@ class GazeSession(
         val (rawX, rawY) = cal.map(sample.gx, sample.gy)
         val clampedX = rawX.coerceIn(0f, screenWidthPx)
         val clampedY = rawY.coerceIn(0f, screenHeightPx)
+
+        if (state.status == TrackingStatus.FACE_LOST) {
+            // Reacquire deliberately: the first frames after the face returns can
+            // carry stale/wild landmarks. Keep the pointer hidden until several
+            // consecutive stable samples agree, then restart the filter there.
+            lastValidMs = nowMs
+            reacquireX += clampedX
+            reacquireY += clampedY
+            if (reacquireX.size < REACQUIRE_SAMPLES) {
+                state = state.copy(
+                    status = TrackingStatus.FACE_LOST,
+                    pointerX = null,
+                    pointerY = null,
+                    message = REACQUIRING_MESSAGE
+                )
+                return state
+            }
+            // Strict full-window range here: an outlier frame must block
+            // reacquisition, unlike calibration where trimming helps steady-capture.
+            val avgX = reacquireX.sumOf { it.toDouble() }.toFloat() / reacquireX.size
+            val avgY = reacquireY.sumOf { it.toDouble() }.toFloat() / reacquireY.size
+            val spreadX = (reacquireX.maxOrNull() ?: 0f) - (reacquireX.minOrNull() ?: 0f)
+            val spreadY = (reacquireY.maxOrNull() ?: 0f) - (reacquireY.minOrNull() ?: 0f)
+            if (spreadX <= screenWidthPx * REACQUIRE_MAX_SPREAD_FRACTION &&
+                spreadY <= screenHeightPx * REACQUIRE_MAX_SPREAD_FRACTION
+            ) {
+                resetReacquisition()
+                filter.reset()
+                val (filteredX, filteredY) = filter.filter(avgX, avgY, nowMs)
+                Log.i("GraeaeML", "Gaze reacquired at (${avgX.toInt()}, ${avgY.toInt()})")
+                state = state.copy(
+                    status = TrackingStatus.TRACKING,
+                    pointerX = filteredX.coerceIn(0f, screenWidthPx),
+                    pointerY = filteredY.coerceIn(0f, screenHeightPx),
+                    message = "Tracking active."
+                )
+            } else {
+                // Still jumping: drop the window and wait for another stable run.
+                resetReacquisition()
+                state = state.copy(
+                    status = TrackingStatus.FACE_LOST,
+                    pointerX = null,
+                    pointerY = null,
+                    message = REACQUIRING_MESSAGE
+                )
+            }
+            return state
+        }
+
         val (filteredX, filteredY) = filter.filter(clampedX, clampedY, nowMs)
         lastValidMs = nowMs
         state = state.copy(
@@ -327,6 +392,10 @@ class GazeSession(
 
     internal companion object {
         const val HINT_MS = 1_500L
+        const val REACQUIRE_SAMPLES = 5
+        const val REACQUIRE_MAX_SPREAD_FRACTION = 0.12f
+        const val FACE_LOST_MESSAGE = "Face not found — hold the phone at arm's length in even light."
+        const val REACQUIRING_MESSAGE = "Face found — hold still while tracking resumes."
         const val NO_FACE_HINT = "No face detected — hold the phone at arm's length in even light."
         const val HOLD_HINT = "Hold still — keep looking at the dot."
 
@@ -347,6 +416,12 @@ class GazeSession(
         captured = 0
         capturedGx.clear()
         capturedGy.clear()
+    }
+
+    private fun resetReacquisition() {
+        reacquireX.clear()
+        reacquireY.clear()
+        filter.reset()
     }
 
     private fun targetFor(step: CalibrationStep): Pair<Float, Float>? = when (step) {

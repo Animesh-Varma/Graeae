@@ -1,6 +1,7 @@
 package dev.animeshvarma.graeae
 
 import android.app.Application
+import android.content.Context
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -8,6 +9,7 @@ import dev.animeshvarma.graeae.gaze.GazeSample
 import dev.animeshvarma.graeae.gaze.GazeSession
 import dev.animeshvarma.graeae.gaze.GazeState
 import dev.animeshvarma.graeae.model.GraeaeUiState
+import dev.animeshvarma.graeae.model.TrackingModel
 import dev.animeshvarma.graeae.model.TrackingStatus
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -21,11 +23,14 @@ import kotlinx.coroutines.launch
 class GraeaeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val session = GazeSession()
+    private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     /** Monotonic clock shared with the session; overridable in tests. */
     internal var clock: () -> Long = { SystemClock.uptimeMillis() }
 
-    private val _uiState = MutableStateFlow(GraeaeUiState())
+    private val _uiState = MutableStateFlow(
+        GraeaeUiState(trackingModel = loadTrackingModel())
+    )
     val uiState: StateFlow<GraeaeUiState> = _uiState.asStateFlow()
 
     private val _calibrationProgress = MutableStateFlow(0f)
@@ -39,6 +44,23 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
             stopTicker()
             apply(session.state)
         }
+    }
+
+    private fun loadTrackingModel(): TrackingModel {
+        val saved = prefs.getString(KEY_TRACKING_MODEL, null)
+        return TrackingModel.entries.firstOrNull { it.name == saved } ?: TrackingModel.IRIS_LANDMARKS
+    }
+
+    fun setTrackingModel(model: TrackingModel) {
+        if (_uiState.value.trackingModel == model) return
+        prefs.edit().putString(KEY_TRACKING_MODEL, model.name).apply()
+        stopTicker()
+        val stopped = session.stop()
+        apply(stopped)
+        _uiState.value = _uiState.value.copy(
+            trackingModel = model,
+            logMessage = "${model.label} selected — ready to calibrate."
+        )
     }
 
     fun startCalibration() {
@@ -98,7 +120,8 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
             gazeY = state.pointerY,
             logMessage = state.message,
             calibrationError = state.calibrationError,
-            calibrationHint = state.calibrationHint
+            calibrationHint = state.calibrationHint,
+            trackingModel = _uiState.value.trackingModel
         )
         _calibrationProgress.value = state.progress
     }
@@ -110,5 +133,7 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
 
     private companion object {
         const val TICK_MS = 100L
+        const val PREFS_NAME = "graeae_prefs"
+        const val KEY_TRACKING_MODEL = "tracking_model"
     }
 }

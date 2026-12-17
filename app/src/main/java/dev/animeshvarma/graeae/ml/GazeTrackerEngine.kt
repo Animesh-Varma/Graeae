@@ -20,9 +20,11 @@ import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
+import dev.animeshvarma.graeae.gaze.BlendshapeFeatures
 import dev.animeshvarma.graeae.gaze.GazeSample
 import dev.animeshvarma.graeae.gaze.IrisFeatures
 import dev.animeshvarma.graeae.gaze.NormalizedPoint
+import dev.animeshvarma.graeae.model.TrackingModel
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -75,6 +77,7 @@ class GazeTrackerEngine(private val context: Context) {
 
     fun start(
         lifecycleOwner: LifecycleOwner,
+        trackingModel: TrackingModel = TrackingModel.IRIS_LANDMARKS,
         onSample: (GazeSample?) -> Unit,
         onReady: () -> Unit,
         onError: (String) -> Unit
@@ -100,7 +103,10 @@ class GazeTrackerEngine(private val context: Context) {
                         val scores = result.faceBlendshapes().orElse(null)
                             ?.firstOrNull()
                             ?.associate { it.categoryName() to it.score() }
-                        IrisFeatures.extract(points, scores)
+                        when (trackingModel) {
+                            TrackingModel.IRIS_LANDMARKS -> IrisFeatures.extract(points, scores)
+                            TrackingModel.BLENDSHAPES -> BlendshapeFeatures.extract(scores)
+                        }
                     }
                 } catch (e: Exception) {
                     reportError("Tracking failed: ${e.message ?: e.javaClass.simpleName}", onError)

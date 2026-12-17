@@ -35,6 +35,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -69,6 +71,7 @@ import dev.animeshvarma.graeae.GraeaeViewModel
 import dev.animeshvarma.graeae.ml.GazeTrackerEngine
 import dev.animeshvarma.graeae.model.CalibrationStep
 import dev.animeshvarma.graeae.model.GraeaeUiState
+import dev.animeshvarma.graeae.model.TrackingModel
 import dev.animeshvarma.graeae.model.TrackingStatus
 import dev.animeshvarma.graeae.ui.components.GazePointer
 
@@ -114,10 +117,11 @@ fun HomeScreen(
         uiState.status == TrackingStatus.TRACKING ||
         uiState.status == TrackingStatus.FACE_LOST
 
-    LaunchedEffect(wantsCamera, hasPermission) {
+    LaunchedEffect(wantsCamera, hasPermission, uiState.trackingModel) {
         if (wantsCamera && hasPermission) {
             engine.start(
                 lifecycleOwner = lifecycleOwner,
+                trackingModel = uiState.trackingModel,
                 onSample = { sample -> viewModel.onGazeSample(sample) },
                 onReady = { viewModel.onCameraReady() },
                 onError = { message -> viewModel.onEngineError(message) }
@@ -173,7 +177,8 @@ fun HomeScreen(
             else -> IdleScreen(
                 uiState = uiState,
                 onStart = { viewModel.startCalibration() },
-                onStop = { viewModel.stopTracking() }
+                onStop = { viewModel.stopTracking() },
+                onModelSelected = { viewModel.setTrackingModel(it) }
             )
         }
 
@@ -268,7 +273,8 @@ private fun StatusCard(message: String, modifier: Modifier = Modifier, isError: 
 private fun IdleScreen(
     uiState: GraeaeUiState,
     onStart: () -> Unit,
-    onStop: () -> Unit
+    onStop: () -> Unit,
+    onModelSelected: (TrackingModel) -> Unit
 ) {
     val isError = uiState.status == TrackingStatus.ERROR
     Column(
@@ -286,7 +292,9 @@ private fun IdleScreen(
         Text("Graeae Neural Core", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(32.dp))
         StatusCard(message = uiState.logMessage, isError = isError)
-        Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(20.dp))
+        TrackingModelSelector(selected = uiState.trackingModel, onSelect = onModelSelected)
+        Spacer(Modifier.height(20.dp))
         if (isError) {
             FilledTonalButton(
                 onClick = onStart,
@@ -314,6 +322,44 @@ private fun IdleScreen(
                 Icon(Icons.Default.PlayArrow, null)
                 Spacer(Modifier.width(8.dp))
                 Text("Initiate Neural Calibration")
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackingModelSelector(
+    selected: TrackingModel,
+    onSelect: (TrackingModel) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            "Tracking model",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(6.dp))
+        Box {
+            OutlinedButton(
+                onClick = { expanded = true },
+                modifier = Modifier.fillMaxWidth().height(52.dp)
+            ) {
+                Text(selected.label)
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                TrackingModel.entries.forEach { model ->
+                    DropdownMenuItem(
+                        text = { Text(model.label) },
+                        onClick = {
+                            expanded = false
+                            onSelect(model)
+                        }
+                    )
+                }
             }
         }
     }

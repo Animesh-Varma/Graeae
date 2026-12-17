@@ -240,10 +240,88 @@ class GazeSessionTest {
         assertNull(lost.pointerY)
         assertTrue(lost.message.contains("Face not found"))
 
-        // A face again resumes tracking.
-        val back = session.onSample(GazeSample(gx, gy), t + 400)
+        // A face again is held hidden until reacquisition stabilises.
+        val first = session.onSample(GazeSample(gx, gy), t + 400)
+        assertEquals(TrackingStatus.FACE_LOST, first.status)
+        assertNull(first.pointerX)
+        assertTrue(first.message.contains("hold still", ignoreCase = true))
+        var ti = t + 433
+        repeat(4) {
+            session.onSample(GazeSample(gx, gy), ti)
+            ti += 33
+        }
+        val back = session.state
         assertEquals(TrackingStatus.TRACKING, back.status)
         assertNotNull(back.pointerX)
+        assertEquals(540f, back.pointerX!!, 8f)
+    }
+
+    @Test
+    fun `wild landmarks after face loss are filtered before the pointer returns`() {
+        val session = newSession()
+        var t = calibrate(session)
+        val (centerGx, centerGy) = featureForScreen(540f, 1200f)
+        session.onSample(GazeSample(centerGx, centerGy), t)
+        t += 33
+        // Lose the face and wait past the hold window.
+        session.onSample(null, t + 400)
+        val lost = session.state
+        assertEquals(TrackingStatus.FACE_LOST, lost.status)
+        assertNull(lost.pointerX)
+        var ts = t + 450
+
+        // Four wild corner frames followed by a stable centre frame still leave
+        // the pointer hidden because the reacquisition window spread is unstable.
+        val (wildGx, wildGy) = featureForScreen(972f, 219f)
+        repeat(4) {
+            val s = session.onSample(GazeSample(wildGx, wildGy), ts)
+            assertEquals(TrackingStatus.FACE_LOST, s.status)
+            assertNull(s.pointerX)
+            ts += 33
+        }
+        val unstable = session.onSample(GazeSample(centerGx, centerGy), ts)
+        assertEquals(TrackingStatus.FACE_LOST, unstable.status)
+        assertNull(unstable.pointerX)
+        ts += 33
+
+        // Five fresh stable centre samples finally resume at the centre.
+        repeat(4) {
+            val s = session.onSample(GazeSample(centerGx, centerGy), ts)
+            assertEquals(TrackingStatus.FACE_LOST, s.status)
+            assertNull(s.pointerX)
+            ts += 33
+        }
+        val stable = session.onSample(GazeSample(centerGx, centerGy), ts)
+        assertEquals(TrackingStatus.TRACKING, stable.status)
+        assertEquals(540f, stable.pointerX!!, 8f)
+        assertEquals(1200f, stable.pointerY!!, 8f)
+    }
+
+    @Test
+    fun `reacquisition restarts the filter at the new gaze point`() {
+        val session = newSession()
+        var t = calibrate(session)
+        val (leftGx, leftGy) = featureForScreen(108f, 219f)
+        val (centerGx, centerGy) = featureForScreen(540f, 1200f)
+        repeat(10) {
+            session.onSample(GazeSample(leftGx, leftGy), t)
+            t += 33
+        }
+        assertEquals(TrackingStatus.TRACKING, session.state.status)
+        assertTrue(session.state.pointerX!! < 250f)
+
+        // Lose the face, then reacquire looking near the centre.
+        session.onSample(null, t + 400)
+        assertEquals(TrackingStatus.FACE_LOST, session.state.status)
+        var ts = t + 450
+        repeat(5) {
+            session.onSample(GazeSample(centerGx, centerGy), ts)
+            ts += 33
+        }
+        val back = session.state
+        assertEquals(TrackingStatus.TRACKING, back.status)
+        assertEquals(540f, back.pointerX!!, 8f)
+        assertEquals(1200f, back.pointerY!!, 8f)
     }
 
     @Test
