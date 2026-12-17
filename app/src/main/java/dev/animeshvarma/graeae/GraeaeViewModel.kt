@@ -73,6 +73,11 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
         startTicker()
     }
 
+    fun recalibrate() {
+        apply(session.recalibrate())
+        startTicker()
+    }
+
     fun stopTracking() {
         stopTicker()
         apply(session.stop())

@@ -171,7 +171,8 @@ fun HomeScreen(
 
             TrackingStatus.TRACKING, TrackingStatus.FACE_LOST -> TrackingScreen(
                 uiState = uiState,
-                onStop = { viewModel.stopTracking() }
+                onStop = { viewModel.stopTracking() },
+                onRecalibrate = { viewModel.recalibrate() }
             )
 
             else -> IdleScreen(
@@ -368,7 +369,8 @@ private fun TrackingModelSelector(
 @Composable
 private fun TrackingScreen(
     uiState: GraeaeUiState,
-    onStop: () -> Unit
+    onStop: () -> Unit,
+    onRecalibrate: () -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxSize().padding(24.dp),
@@ -380,7 +382,16 @@ private fun TrackingScreen(
         Text("Graeae Neural Core", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(32.dp))
         StatusCard(message = uiState.logMessage)
-        Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(24.dp))
+        OutlinedButton(
+            onClick = onRecalibrate,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary),
+            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+            modifier = Modifier.fillMaxWidth().height(56.dp)
+        ) {
+            Text("Recalibrate (fix drift)")
+        }
+        Spacer(Modifier.height(12.dp))
         OutlinedButton(
             onClick = onStop,
             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),

@@ -48,6 +48,8 @@ class GazeSession(
     private val capturedGy = ArrayList<Float>(64)
     private val reacquireX = ArrayList<Float>(8)
     private val reacquireY = ArrayList<Float>(8)
+    private val recentGx = ArrayDeque<Float>(3)
+    private val recentGy = ArrayDeque<Float>(3)
     private var holdHintActive = false
     private var lastValidMs = 0L
     private var lastCalibrationValidMs = -1L
@@ -68,6 +70,7 @@ class GazeSession(
         if (wasActive) {
             calibration = null
             calibrationPoints.clear()
+            resetReacquisition()
             resetPointCounters()
             holdHintActive = false
             state = GazeState(message = "Screen changed — calibrate again.")
@@ -134,6 +137,30 @@ class GazeSession(
             calibrationStep = CalibrationStep.TOP_LEFT,
             progress = 0f,
             message = "Keep your head still and hold the phone steady — move only your eyes to the dot."
+        )
+        return state
+    }
+
+    /**
+     * Re-runs the five-point calibration while the camera is already streaming.
+     * Used from the tracking screen to remove accumulated drift without
+     * stopping/restarting the engine.
+     */
+    fun recalibrate(): GazeState {
+        if (state.status != TrackingStatus.TRACKING && state.status != TrackingStatus.FACE_LOST) return state
+        calibration = null
+        calibrationPoints.clear()
+        filter.reset()
+        resetReacquisition()
+        resetPointCounters()
+        holdHintActive = false
+        lastValidMs = 0L
+        lastCalibrationValidMs = -1L
+        state = GazeState(
+            status = TrackingStatus.CALIBRATING,
+            calibrationStep = CalibrationStep.TOP_LEFT,
+            progress = 0f,
+            message = "Recalibrating — keep your head still and move only your eyes to the dot."
         )
         return state
     }
@@ -296,6 +323,8 @@ class GazeSession(
             if (state.status == TrackingStatus.FACE_LOST) {
                 reacquireX.clear()
                 reacquireY.clear()
+                recentGx.clear()
+                recentGy.clear()
                 return state
             }
             if (nowMs - lastValidMs > holdMs) {
@@ -314,6 +343,8 @@ class GazeSession(
             if (state.status == TrackingStatus.FACE_LOST) {
                 reacquireX.clear()
                 reacquireY.clear()
+                recentGx.clear()
+                recentGy.clear()
             }
             if (nowMs - lastValidMs > eyesClosedHoldMs) {
                 if (state.status != TrackingStatus.FACE_LOST) resetReacquisition()
@@ -327,11 +358,12 @@ class GazeSession(
             return state
         }
 
-        val (rawX, rawY) = cal.map(sample.gx, sample.gy)
-        val clampedX = rawX.coerceIn(0f, screenWidthPx)
-        val clampedY = rawY.coerceIn(0f, screenHeightPx)
-
         if (state.status == TrackingStatus.FACE_LOST) {
+            // Reacquisition tests raw samples so an old median window cannot
+            // mask a wild burst or a genuine return to a different point.
+            val (rawX, rawY) = cal.map(sample.gx, sample.gy)
+            val clampedX = rawX.coerceIn(0f, screenWidthPx)
+            val clampedY = rawY.coerceIn(0f, screenHeightPx)
             // Reacquire deliberately: the first frames after the face returns can
             // carry stale/wild landmarks. Keep the pointer hidden until several
             // consecutive stable samples agree, then restart the filter there.
@@ -379,6 +411,16 @@ class GazeSession(
             return state
         }
 
+        // Median-of-3 on raw features strips single-frame landmark spikes
+        // before the piecewise map can amplify them at the screen edges.
+        recentGx.addLast(sample.gx)
+        recentGy.addLast(sample.gy)
+        while (recentGx.size > 3) recentGx.removeFirst()
+        while (recentGy.size > 3) recentGy.removeFirst()
+        val (fx, fy) = medianFeature(recentGx, recentGy)
+        val (rawX, rawY) = cal.map(fx, fy)
+        val clampedX = rawX.coerceIn(0f, screenWidthPx)
+        val clampedY = rawY.coerceIn(0f, screenHeightPx)
         val (filteredX, filteredY) = filter.filter(clampedX, clampedY, nowMs)
         lastValidMs = nowMs
         state = state.copy(
@@ -421,7 +463,21 @@ class GazeSession(
     private fun resetReacquisition() {
         reacquireX.clear()
         reacquireY.clear()
+        recentGx.clear()
+        recentGy.clear()
         filter.reset()
+    }
+
+    private fun medianFeature(
+        xs: ArrayDeque<Float>,
+        ys: ArrayDeque<Float>
+    ): Pair<Float, Float> {
+        fun median(values: Collection<Float>): Float {
+            val sorted = values.sorted()
+            val mid = sorted.size / 2
+            return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2f
+        }
+        return median(xs) to median(ys)
     }
 
     private fun targetFor(step: CalibrationStep): Pair<Float, Float>? = when (step) {

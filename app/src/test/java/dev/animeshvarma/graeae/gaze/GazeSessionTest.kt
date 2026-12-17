@@ -325,6 +325,27 @@ class GazeSessionTest {
     }
 
     @Test
+    fun `recalibrate returns to the first dot and drops the old map`() {
+        val session = newSession()
+        var t = calibrate(session)
+        val (gx, gy) = featureForScreen(540f, 1200f)
+        session.onSample(GazeSample(gx, gy), t)
+        assertEquals(TrackingStatus.TRACKING, session.state.status)
+
+        val recal = session.recalibrate()
+        assertEquals(TrackingStatus.CALIBRATING, recal.status)
+        assertEquals(CalibrationStep.TOP_LEFT, recal.calibrationStep)
+        assertNull(recal.pointerX)
+        assertNull(recal.pointerY)
+
+        // Samples during the fresh calibration are collected, not mapped.
+        t += 33
+        val samples = session.onSample(GazeSample(gx, gy), t)
+        assertEquals(TrackingStatus.CALIBRATING, samples.status)
+        assertNull(samples.pointerX)
+    }
+
+    @Test
     fun `tick hides the pointer when frames stop and later reports no camera frames`() {
         val session = newSession()
         val t = calibrate(session)

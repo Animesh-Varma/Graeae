@@ -11,9 +11,9 @@ import kotlin.math.abs
  * monotonic clock.
  */
 class OneEuroFilter(
-    private val minCutoff: Double = 1.0,
-    private val beta: Double = 0.015,
-    private val dCutoff: Double = 1.0
+    private val minCutoff: Double = 0.35,
+    private val beta: Double = 0.012,
+    private val dCutoff: Double = 1.2
 ) {
     private var initialised = false
     private var prevTimeMs = 0L

@@ -21,8 +21,10 @@ network permission and no cloud component.
    projection along that line and signed perpendicular offset (positive image-down), both in units
    of eye width. Eyelids are not used, so blinking or squinting does not move the feature.
    **Eye blendshapes (experimental)** instead combines MediaPipe's `eyeLook*` scores across both eyes
-   into a 2-D vector; it uses the same calibration and gating pipeline for comparison. Eye-blink
-   blendshapes gate validity in both models.
+   into a 2-D vector. **L2CS ResNet-50 (heavy, experimental)** crops the face from the upright camera
+   frame and runs L2CS-Net (Gaze360-trained, MIT, 46 MB LiteRT fp16) locally on the GPU with CPU
+   fallback via LiteRT, decoding its 90-bin yaw/pitch softmax into a 2-D feature vector. All models
+   use the same calibration and gating pipeline. Eye-blink blendshapes gate validity in every model.
 4. **Five-point calibration** — the user looks at the four corners (10% inset) and the centre. For
    each point the session discards 8 settle frames, captures 30, averages them with 20% trimmed
    tails, and retakes the point (with a "Hold still" hint) if the trimmed spread exceeds 0.03. A
@@ -31,11 +33,14 @@ network permission and no cloud component.
    triangle. Validation rejects only missing or degenerate geometry (range < 0.004, centre outside
    the corner quad, collapsed triangle). No slope sign is assumed. Diagnostics are logged under
    `GraeaeML`.
-5. **Filtering and gating** — a single One Euro filter smooths screen coordinates. With no face the
-   pointer holds for 300 ms, then pauses with a hint; closed eyes hold for up to 500 ms; a missing
-   face is never mapped to (0, 0). After face loss, the pointer stays hidden until 5 consecutive
-   mapped samples agree within a bounded range (12% of the screen); the filter then restarts from
-   that point so stale/wild landmarks do not swing the pointer.
+5. **Filtering and gating** — a median-of-3 prefilter on raw features removes single-frame landmark
+   spikes, then a tuned One Euro filter (min cutoff 0.35 Hz, beta 0.012, derivative cutoff 1.2 Hz)
+   smooths screen coordinates. With no face the pointer holds for 300 ms, then pauses with a hint;
+   closed eyes hold for up to 500 ms; a missing face is never mapped to (0, 0). After face loss,
+   the pointer stays hidden until 5 consecutive mapped samples agree within a bounded range (12% of
+   the screen); the filter then restarts from that point so stale/wild landmarks do not swing the
+   pointer. A **Recalibrate (fix drift)** button on the tracking screen reruns the five-point
+   calibration without restarting the camera.
 
 ## Project layout
 
@@ -59,7 +64,7 @@ Native libraries are stored uncompressed (`useLegacyPackaging = false`) and ever
 
 ```bash
 ./gradlew assembleDebug          # app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest      # iris features, calibration, filter, session, error reporter
+./gradlew testDebugUnitTest      # iris/blendshape features, calibration, filter, session, error reporter
 ./gradlew connectedDebugAndroidTest   # Compose smoke test on a device/emulator
 ```
 
@@ -79,14 +84,16 @@ device it enters the calibration overlay, otherwise it checks the visible camera
    arm's length in even light." (or "Eyes closed — look at the dot."). If the calibration is
    rejected (not enough eye movement, centre/corner residuals too large) the reason is held on
    screen and a **Retry calibration** button restarts the five points.
-4. Once calibrated, the pointer follows your gaze. **Terminate Tracking** or **Cancel** stops the
-   camera.
+4. Once calibrated, the pointer follows your gaze. If the pointer drifts as posture or eye geometry
+   changes over a long session, tap **Recalibrate (fix drift)** to redo the five points in place.
+   **Terminate Tracking** or **Cancel** stops the camera.
 
 ## Privacy
 
 - `AndroidManifest.xml` declares only `CAMERA`. The merged APK requests `CAMERA` only.
-- The face/iris model is bundled in `app/src/main/assets/face_landmarker.task`; nothing is
-  downloaded.
+- The face/iris model (`app/src/main/assets/face_landmarker.task`) and the optional heavy gaze model
+  (`app/src/main/assets/l2cs_gaze_fp16.tflite`, LiteRT build of L2CS-Net by Ahmednull, MIT) are
+  bundled; nothing is downloaded.
 - MediaPipe's `tasks-core` depends on Google's `datatransport` library and declares
   `INTERNET`/`ACCESS_NETWORK_STATE`; both permissions are stripped in the manifest with
   `tools:node="remove"`, so the app cannot use the network. See [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
@@ -100,3 +107,7 @@ not built.
 ## License
 
 No license file has been chosen yet.
+
+## Third-party model attribution
+
+- L2CS-Net (ResNet-50, Gaze360) by Ahmednull, MIT License; LiteRT fp16 conversion from `litert-community/L2CS-Gaze360-LiteRT` (Hugging Face). Used only for the optional heavy tracking model.
