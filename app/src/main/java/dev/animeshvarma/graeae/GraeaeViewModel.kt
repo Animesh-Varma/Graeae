@@ -91,6 +91,10 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
         apply(session.onSample(sample, clock()))
     }
 
+    fun onTap(screenX: Float, screenY: Float) {
+        apply(session.onTap(screenX, screenY, clock()))
+    }
+
     fun onEngineError(message: String) {
         stopTicker()
         apply(session.fail(message))

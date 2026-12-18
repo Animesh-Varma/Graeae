@@ -127,6 +127,93 @@ class IrisFeaturesTest {
     }
 
     @Test
+    fun `per-eye ratios are kept separately before averaging`() {
+        val sample = IrisFeatures.extract(
+            face(
+                rightIris = NormalizedPoint(0.36f, 0.50f), // tRight = 0.6
+                leftIris = NormalizedPoint(0.68f, 0.50f) // tLeft = 0.8
+            )
+        )!!
+        assertEquals(0.8f, sample.tLeft, 0.01f)
+        assertEquals(0.6f, sample.tRight, 0.01f)
+        assertEquals(0.7f, sample.gx, 0.01f)
+    }
+
+    @Test
+    fun `pose face metrics and eye-look scores are carried through`() {
+        val pose = HeadPose(yawDeg = 3.5f, pitchDeg = -2f, rollDeg = 1f, tx = 1f, ty = 2f, tz = 30f)
+        val scores = mapOf(
+            "eyeBlinkLeft" to 0.1f,
+            "eyeBlinkRight" to 0.1f,
+            "eyeLookInLeft" to 0.2f,
+            "eyeLookOutLeft" to 0.3f,
+            "eyeLookUpLeft" to 0.4f,
+            "eyeLookDownLeft" to 0.5f,
+            "eyeLookInRight" to 0.6f,
+            "eyeLookOutRight" to 0.7f,
+            "eyeLookUpRight" to 0.8f,
+            "eyeLookDownRight" to 0.9f
+        )
+        val sample = IrisFeatures.extract(face(), scores, pose)!!
+        assertEquals(pose, sample.pose)
+        assertEquals(8, sample.eyeLook.size)
+        assertEquals(0.2f, sample.eyeLook[0], 0.0001f)
+        assertEquals(0.9f, sample.eyeLook[7], 0.0001f)
+        val metrics = IrisFeatures.faceMetrics(face())
+        assertEquals(metrics, sample.face)
+        // The synthetic fixture's other landmarks sit at (0,0), so the full
+        // bounding box spans x 0..0.7; check the helper on explicit points.
+        val explicit = IrisFeatures.faceMetrics(
+            listOf(NormalizedPoint(0.4f, 0.2f), NormalizedPoint(0.6f, 0.8f))
+        )
+        assertEquals(0.5f, explicit.centreX, 0.001f)
+        assertEquals(0.5f, explicit.centreY, 0.001f)
+        assertEquals(kotlin.math.hypot(0.2f, 0.6f), explicit.scale, 0.001f)
+    }
+
+    @Test
+    fun `face pose decodes both row-major and column-major matrices`() {
+        // Translation only: yaw/pitch/roll zero.
+        val rowMajor = floatArrayOf(
+            1f, 0f, 0f, 4f,
+            0f, 1f, 0f, 5f,
+            0f, 0f, 1f, 30f,
+            0f, 0f, 0f, 1f
+        )
+        val rowPose = FacePose.fromMatrix(rowMajor)
+        assertEquals(4f, rowPose.tx, 0.001f)
+        assertEquals(5f, rowPose.ty, 0.001f)
+        assertEquals(30f, rowPose.tz, 0.001f)
+        assertEquals(0f, rowPose.yawDeg, 0.001f)
+
+        // Same transform stored column-major (translation in the last column).
+        val columnMajor = floatArrayOf(
+            1f, 0f, 0f, 0f,
+            0f, 1f, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            4f, 5f, 30f, 1f
+        )
+        val colPose = FacePose.fromMatrix(columnMajor)
+        assertEquals(4f, colPose.tx, 0.001f)
+        assertEquals(5f, colPose.ty, 0.001f)
+        assertEquals(30f, colPose.tz, 0.001f)
+
+        // A 15-degree yaw about the vertical axis produces a non-zero angle.
+        val angle = Math.toRadians(15.0)
+        val c = kotlin.math.cos(angle).toFloat()
+        val s = kotlin.math.sin(angle).toFloat()
+        val rotated = floatArrayOf(
+            c, 0f, s, 0f,
+            0f, 1f, 0f, 0f,
+            -s, 0f, c, 0f,
+            0f, 0f, 0f, 1f
+        )
+        val rotatedPose = FacePose.fromMatrix(rotated)
+        assertEquals(15f, kotlin.math.abs(rotatedPose.yawDeg), 0.5f)
+        assertEquals(HeadPose.NONE, FacePose.fromMatrix(null))
+    }
+
+    @Test
     fun `missing or degenerate landmarks yield null`() {
         assertNull(IrisFeatures.extract(List(100) { NormalizedPoint(0.5f, 0.5f) }))
 

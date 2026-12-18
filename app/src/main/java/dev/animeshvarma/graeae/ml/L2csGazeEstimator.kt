@@ -29,7 +29,7 @@ data class FaceBounds(
  * created and closes this object (see GazeTrackerEngine.l2csExecutor).
  */
 class L2csGazeEstimator(
-    context: Context,
+    private val context: Context,
     private val debugTag: String = "GraeaeML"
 ) : AutoCloseable {
 
@@ -39,29 +39,52 @@ class L2csGazeEstimator(
 
     init {
         val environment = Environment.create()
-        var createdModel: CompiledModel? = null
+        var loaded: CompiledModel? = null
         try {
-            val loaded = CompiledModel.create(
-                context.assets,
-                MODEL_ASSET,
-                CompiledModel.Options(Accelerator.GPU, Accelerator.CPU),
-                environment
-            )
-            createdModel = loaded
-            model = loaded
-            inputs += model.createInputBuffers()
-            outputs += model.createOutputBuffers()
-            // Warm-up: first GPU run compiles shaders; do it off the UI path.
-            inputs[0].writeFloat(FloatArray(INPUT_SIZE))
-            model.run(inputs, outputs)
-            outputs[0].readFloat()
-            outputs[1].readFloat()
+            val created = try {
+                build(environment, Accelerator.GPU, Accelerator.CPU)
+            } catch (e: Exception) {
+                Log.w(debugTag, "L2CS GPU initialization failed, retrying on CPU", e)
+                build(environment, Accelerator.CPU)
+            }
+            loaded = created.first
+            model = created.first
+            inputs += created.second
+            outputs += created.third
             Log.i(debugTag, "L2CS model ready (${MODEL_ASSET}, GPU with CPU fallback)")
         } catch (e: Exception) {
             (inputs + outputs).forEach { runCatching { it.close() } }
             inputs.clear()
             outputs.clear()
-            runCatching { createdModel?.close() }
+            runCatching { loaded?.close() }
+            throw e
+        }
+    }
+
+    private fun build(
+        environment: Environment,
+        vararg accelerators: Accelerator
+    ): Triple<CompiledModel, List<TensorBuffer>, List<TensorBuffer>> {
+        val created = CompiledModel.create(
+            context.assets,
+            MODEL_ASSET,
+            CompiledModel.Options(*accelerators),
+            environment
+        )
+        val ins = mutableListOf<TensorBuffer>()
+        val outs = mutableListOf<TensorBuffer>()
+        try {
+            ins += created.createInputBuffers()
+            outs += created.createOutputBuffers()
+            // Warm-up: first GPU run compiles shaders; do it off the UI path.
+            ins[0].writeFloat(FloatArray(INPUT_SIZE))
+            created.run(ins, outs)
+            outs[0].readFloat()
+            outs[1].readFloat()
+            return Triple(created, ins, outs)
+        } catch (e: Exception) {
+            (ins + outs).forEach { runCatching { it.close() } }
+            runCatching { created.close() }
             throw e
         }
     }

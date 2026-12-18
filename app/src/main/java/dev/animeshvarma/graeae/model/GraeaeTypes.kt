@@ -11,10 +11,14 @@ enum class TrackingStatus {
 
 enum class CalibrationStep {
     TOP_LEFT,
+    TOP_CENTRE,
     TOP_RIGHT,
-    BOTTOM_RIGHT,
+    MIDDLE_LEFT,
+    CENTRE,
+    MIDDLE_RIGHT,
     BOTTOM_LEFT,
-    CENTER,
+    BOTTOM_CENTRE,
+    BOTTOM_RIGHT,
     DONE
 }
 

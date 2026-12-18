@@ -18,9 +18,10 @@ data class GazeState(
 )
 
 /**
- * Pure tracking state machine: calibration collection (5 points), affine
- * solve, mapping, One Euro filtering and validity/dropout gating. No Android
- * dependencies, so every transition is unit-testable.
+ * Pure tracking state machine: nine-point calibration collection, ridge
+ * regression solve, tap-anchor online refit, mapping, One Euro filtering and
+ * validity/dropout gating. No Android dependencies beyond logging, so every
+ * transition is unit-testable.
  *
  * Timestamps are milliseconds on any monotonic clock (the ViewModel passes
  * `SystemClock.uptimeMillis()`).
@@ -35,21 +36,23 @@ class GazeSession(
     private val staleMs: Long = 500L,
     private val eyesClosedHoldMs: Long = 500L
 ) {
+    private data class TimedSample(val timeMs: Long, val sample: GazeSample)
+
     var screenWidthPx: Float = screenWidthPx
     var screenHeightPx: Float = screenHeightPx
 
     private val filter = OneEuroFilter()
     private val calibrationPoints = mutableListOf<CalibrationPoint>()
+    private val anchorPoints = mutableListOf<CalibrationPoint>()
     private var calibration: GazeCalibration? = null
 
     private var discarded = 0
     private var captured = 0
-    private val capturedGx = ArrayList<Float>(64)
-    private val capturedGy = ArrayList<Float>(64)
+    private val capturedSamples = ArrayList<GazeSample>(64)
     private val reacquireX = ArrayList<Float>(8)
     private val reacquireY = ArrayList<Float>(8)
-    private val recentGx = ArrayDeque<Float>(3)
-    private val recentGy = ArrayDeque<Float>(3)
+    private val recentSamples = ArrayDeque<GazeSample>(3)
+    private val trackingHistory = ArrayDeque<TimedSample>(32)
     private var holdHintActive = false
     private var lastValidMs = 0L
     private var lastCalibrationValidMs = -1L
@@ -68,8 +71,7 @@ class GazeSession(
         screenHeightPx = heightPx
         val wasActive = state.status != TrackingStatus.IDLE && state.status != TrackingStatus.ERROR
         if (wasActive) {
-            calibration = null
-            calibrationPoints.clear()
+            clearCalibration()
             resetReacquisition()
             resetPointCounters()
             holdHintActive = false
@@ -80,8 +82,7 @@ class GazeSession(
 
     /** Begins a session: the camera is starting, nothing is asked of the user yet. */
     fun start(): GazeState {
-        calibrationPoints.clear()
-        calibration = null
+        clearCalibration()
         filter.reset()
         resetReacquisition()
         resetPointCounters()
@@ -104,14 +105,13 @@ class GazeSession(
             status = TrackingStatus.CALIBRATING,
             calibrationStep = CalibrationStep.TOP_LEFT,
             progress = 0f,
-            message = "Keep your head still and hold the phone steady — move only your eyes to the dot."
+            message = CALIBRATION_MESSAGE
         )
         return state
     }
 
     fun stop(): GazeState {
-        calibration = null
-        calibrationPoints.clear()
+        clearCalibration()
         filter.reset()
         resetReacquisition()
         resetPointCounters()
@@ -127,8 +127,7 @@ class GazeSession(
      */
     fun retryCalibration(): GazeState {
         if (state.status != TrackingStatus.CALIBRATING || state.calibrationError == null) return state
-        calibration = null
-        calibrationPoints.clear()
+        clearCalibration()
         resetPointCounters()
         holdHintActive = false
         lastCalibrationValidMs = -1L
@@ -136,20 +135,18 @@ class GazeSession(
             status = TrackingStatus.CALIBRATING,
             calibrationStep = CalibrationStep.TOP_LEFT,
             progress = 0f,
-            message = "Keep your head still and hold the phone steady — move only your eyes to the dot."
+            message = CALIBRATION_MESSAGE
         )
         return state
     }
 
     /**
-     * Re-runs the five-point calibration while the camera is already streaming.
-     * Used from the tracking screen to remove accumulated drift without
-     * stopping/restarting the engine.
+     * Re-runs the nine-point calibration while the camera is already streaming.
+     * Manual fallback; ordinary posture drift is handled by tap anchors.
      */
     fun recalibrate(): GazeState {
         if (state.status != TrackingStatus.TRACKING && state.status != TrackingStatus.FACE_LOST) return state
-        calibration = null
-        calibrationPoints.clear()
+        clearCalibration()
         filter.reset()
         resetReacquisition()
         resetPointCounters()
@@ -160,7 +157,7 @@ class GazeSession(
             status = TrackingStatus.CALIBRATING,
             calibrationStep = CalibrationStep.TOP_LEFT,
             progress = 0f,
-            message = "Recalibrating — keep your head still and move only your eyes to the dot."
+            message = RECALIBRATE_MESSAGE
         )
         return state
     }
@@ -176,6 +173,84 @@ class GazeSession(
             TrackingStatus.CALIBRATING -> onCalibrationSample(sample, nowMs)
             TrackingStatus.TRACKING, TrackingStatus.FACE_LOST -> onTrackingSample(sample, nowMs)
             else -> state
+        }
+    }
+
+    /**
+     * Tap = anchor: the user taps where they are actually looking on the
+     * tracking screen. Features from the ~0.5 s before the tap are added as a
+     * calibration sample and the ridge map is refitted, absorbing posture drift
+     * without a full recalibration. Erratic taps are ignored.
+     */
+    fun onTap(screenX: Float, screenY: Float, nowMs: Long): GazeState {
+        if (state.status != TrackingStatus.TRACKING) return state
+        val cal = calibration ?: return state
+        val cutoff = nowMs - TAP_WINDOW_MS
+        val window = trackingHistory.filter { it.timeMs in cutoff..nowMs }
+        if (window.size < TAP_MIN_SAMPLES) {
+            Log.i("GraeaeML", "Anchor ignored: only ${window.size} recent samples before tap")
+            return state
+        }
+        val vectors = window.map { it.sample.captureVector() }
+        val avgVector = FloatArray(GazeSample.CAPTURE_VECTOR_SIZE)
+        var maxSpread = 0f
+        for (dim in 0 until GazeSample.CAPTURE_VECTOR_SIZE) {
+            val values = List(vectors.size) { vectors[it][dim] }
+            val (mean, spread) = trimmedMean(values)
+            avgVector[dim] = mean
+            if (dim <= 5) maxSpread = maxOf(maxSpread, spread)
+        }
+        if (maxSpread > TAP_MAX_SPREAD) {
+            Log.i(
+                "GraeaeML",
+                String.format(Locale.US, "Anchor ignored: unstable gaze before tap (spread=%.4f)", maxSpread)
+            )
+            return state
+        }
+        val sample = GazeSample.fromCaptureVector(avgVector, eyesOpen = true)
+        val tapX = screenX.coerceIn(0f, screenWidthPx)
+        val tapY = screenY.coerceIn(0f, screenHeightPx)
+        val (estX, estY) = cal.map(sample)
+        val minDim = minOf(screenWidthPx, screenHeightPx)
+        val error = kotlin.math.hypot(estX - tapX, estY - tapY)
+        if (error > TAP_MAX_RESIDUAL_FRACTION * minDim) {
+            Log.i(
+                "GraeaeML",
+                String.format(
+                    Locale.US,
+                    "Anchor ignored: tap (%.0f,%.0f) is %.0fpx from estimate (%.0f,%.0f), limit %.0fpx",
+                    tapX, tapY, error, estX, estY, TAP_MAX_RESIDUAL_FRACTION * minDim
+                )
+            )
+            return state
+        }
+        val candidate = ArrayList<CalibrationPoint>(anchorPoints.size + 1)
+        candidate.addAll(anchorPoints)
+        candidate.add(CalibrationPoint(sample, tapX, tapY))
+        while (candidate.size > MAX_ANCHORS) candidate.removeAt(0)
+        val all = calibrationPoints + candidate
+        return when (val result = GazeCalibrator.solve(all, screenWidthPx, screenHeightPx)) {
+            is CalibrationResult.Success -> {
+                calibration = result.calibration
+                anchorPoints.clear()
+                anchorPoints.addAll(candidate)
+                filter.reset()
+                recentSamples.clear()
+                Log.i(
+                    "GraeaeML",
+                    String.format(
+                        Locale.US,
+                        "Anchor #%d accepted: tap=(%.0f,%.0f) estimate=(%.0f,%.0f) err=%.1fpx; %s",
+                        anchorPoints.size, tapX, tapY, estX, estY, error, result.calibration.diagnostics
+                    )
+                )
+                state = state.copy(message = "Tracking active — drift anchor saved (${anchorPoints.size}).")
+                state
+            }
+            is CalibrationResult.Failure -> {
+                Log.w("GraeaeML", "Anchor rejected by refit: ${result.reason}; ${result.diagnostics}")
+                state
+            }
         }
     }
 
@@ -227,23 +302,33 @@ class GazeSession(
             discarded++
             return state
         }
-        capturedGx += sample.gx
-        capturedGy += sample.gy
+        capturedSamples += sample
         captured++
         val progress = captured.toFloat() / capturePerPoint.toFloat()
         state = state.copy(progress = progress.coerceIn(0f, 1f))
         if (captured < capturePerPoint) return state
 
         val step = state.calibrationStep
-        val (avgGx, spreadGx) = trimmedMean(capturedGx)
-        val (avgGy, spreadGy) = trimmedMean(capturedGy)
-        val sampleCount = capturedGx.size
+        val vectors = capturedSamples.map { it.captureVector() }
+        val avgVector = FloatArray(GazeSample.CAPTURE_VECTOR_SIZE)
+        var spreadGx = 0f
+        var spreadGy = 0f
+        var maxSpread = 0f
+        for (dim in 0 until GazeSample.CAPTURE_VECTOR_SIZE) {
+            val values = List(vectors.size) { vectors[it][dim] }
+            val (mean, spread) = trimmedMean(values)
+            avgVector[dim] = mean
+            if (dim == 0) spreadGx = spread
+            if (dim == 1) spreadGy = spread
+            if (dim <= 5) maxSpread = maxOf(maxSpread, spread)
+        }
+        val sampleCount = vectors.size
         val pointLog = String.format(
             Locale.US,
-            "Calibration point %s: gx=%.4f gy=%.4f samples=%d spreadGx=%.4f spreadGy=%.4f",
-            step.name, avgGx, avgGy, sampleCount, spreadGx, spreadGy
+            "Calibration point %s: gx=%.4f gy=%.4f samples=%d spreadGx=%.4f spreadGy=%.4f maxSpread=%.4f",
+            step.name, avgVector[0], avgVector[1], sampleCount, spreadGx, spreadGy, maxSpread
         )
-        if (spreadGx > maxCaptureSpread || spreadGy > maxCaptureSpread) {
+        if (maxSpread > maxCaptureSpread) {
             // The gaze moved within the capture window; take this point again
             // instead of fitting a corrupted sample.
             Log.i("GraeaeML", "$pointLog -> unstable, recapturing")
@@ -259,7 +344,8 @@ class GazeSession(
         holdHintActive = false
         val target = targetFor(step)
         if (target != null) {
-            calibrationPoints += CalibrationPoint(avgGx, avgGy, target.first, target.second)
+            val averaged = GazeSample.fromCaptureVector(avgVector, eyesOpen = true)
+            calibrationPoints += CalibrationPoint(averaged, target.first, target.second)
         }
         val next = nextStep(step)
         resetPointCounters()
@@ -270,13 +356,12 @@ class GazeSession(
         state = state.copy(
             calibrationStep = next,
             progress = 0f,
-            message = "Keep your head still and hold the phone steady — move only your eyes to the dot.",
+            message = CALIBRATION_MESSAGE,
             calibrationError = null,
             calibrationHint = null
         )
         return state
     }
-
 
     private fun finishCalibration(nowMs: Long): GazeState {
         val result = GazeCalibrator.solve(calibrationPoints, screenWidthPx, screenHeightPx)
@@ -286,6 +371,7 @@ class GazeSession(
         return when (result) {
             is CalibrationResult.Success -> {
                 calibration = result.calibration
+                anchorPoints.clear()
                 filter.reset()
                 lastValidMs = nowMs
                 Log.i("GraeaeML", "Calibration ok: ${result.calibration.diagnostics}; points=$pointsLog")
@@ -300,6 +386,7 @@ class GazeSession(
             is CalibrationResult.Failure -> {
                 calibration = null
                 calibrationPoints.clear()
+                anchorPoints.clear()
                 Log.w(
                     "GraeaeML",
                     "Calibration failed: ${result.reason}; ${result.diagnostics}; points=$pointsLog"
@@ -321,10 +408,7 @@ class GazeSession(
 
         if (sample == null) {
             if (state.status == TrackingStatus.FACE_LOST) {
-                reacquireX.clear()
-                reacquireY.clear()
-                recentGx.clear()
-                recentGy.clear()
+                clearTrackingBuffers()
                 return state
             }
             if (nowMs - lastValidMs > holdMs) {
@@ -341,10 +425,7 @@ class GazeSession(
 
         if (!sample.eyesOpen) {
             if (state.status == TrackingStatus.FACE_LOST) {
-                reacquireX.clear()
-                reacquireY.clear()
-                recentGx.clear()
-                recentGy.clear()
+                clearTrackingBuffers()
             }
             if (nowMs - lastValidMs > eyesClosedHoldMs) {
                 if (state.status != TrackingStatus.FACE_LOST) resetReacquisition()
@@ -361,12 +442,9 @@ class GazeSession(
         if (state.status == TrackingStatus.FACE_LOST) {
             // Reacquisition tests raw samples so an old median window cannot
             // mask a wild burst or a genuine return to a different point.
-            val (rawX, rawY) = cal.map(sample.gx, sample.gy)
+            val (rawX, rawY) = cal.map(sample)
             val clampedX = rawX.coerceIn(0f, screenWidthPx)
             val clampedY = rawY.coerceIn(0f, screenHeightPx)
-            // Reacquire deliberately: the first frames after the face returns can
-            // carry stale/wild landmarks. Keep the pointer hidden until several
-            // consecutive stable samples agree, then restart the filter there.
             lastValidMs = nowMs
             reacquireX += clampedX
             reacquireY += clampedY
@@ -379,8 +457,6 @@ class GazeSession(
                 )
                 return state
             }
-            // Strict full-window range here: an outlier frame must block
-            // reacquisition, unlike calibration where trimming helps steady-capture.
             val avgX = reacquireX.sumOf { it.toDouble() }.toFloat() / reacquireX.size
             val avgY = reacquireY.sumOf { it.toDouble() }.toFloat() / reacquireY.size
             val spreadX = (reacquireX.maxOrNull() ?: 0f) - (reacquireX.minOrNull() ?: 0f)
@@ -390,16 +466,16 @@ class GazeSession(
             ) {
                 resetReacquisition()
                 filter.reset()
-                val (filteredX, filteredY) = filter.filter(avgX, avgY, nowMs)
+                filter.filter(avgX, avgY, nowMs)
+                addHistory(nowMs, sample)
                 Log.i("GraeaeML", "Gaze reacquired at (${avgX.toInt()}, ${avgY.toInt()})")
                 state = state.copy(
                     status = TrackingStatus.TRACKING,
-                    pointerX = filteredX.coerceIn(0f, screenWidthPx),
-                    pointerY = filteredY.coerceIn(0f, screenHeightPx),
+                    pointerX = avgX.coerceIn(0f, screenWidthPx),
+                    pointerY = avgY.coerceIn(0f, screenHeightPx),
                     message = "Tracking active."
                 )
             } else {
-                // Still jumping: drop the window and wait for another stable run.
                 resetReacquisition()
                 state = state.copy(
                     status = TrackingStatus.FACE_LOST,
@@ -411,18 +487,17 @@ class GazeSession(
             return state
         }
 
-        // Median-of-3 on raw features strips single-frame landmark spikes
-        // before the piecewise map can amplify them at the screen edges.
-        recentGx.addLast(sample.gx)
-        recentGy.addLast(sample.gy)
-        while (recentGx.size > 3) recentGx.removeFirst()
-        while (recentGy.size > 3) recentGy.removeFirst()
-        val (fx, fy) = medianFeature(recentGx, recentGy)
-        val (rawX, rawY) = cal.map(fx, fy)
+        // Median-of-3 on the full feature vector strips single-frame landmark
+        // spikes before the map can amplify them.
+        recentSamples.addLast(sample)
+        while (recentSamples.size > 3) recentSamples.removeFirst()
+        val median = medianSample(recentSamples)
+        val (rawX, rawY) = cal.map(median)
         val clampedX = rawX.coerceIn(0f, screenWidthPx)
         val clampedY = rawY.coerceIn(0f, screenHeightPx)
         val (filteredX, filteredY) = filter.filter(clampedX, clampedY, nowMs)
         lastValidMs = nowMs
+        addHistory(nowMs, sample)
         state = state.copy(
             status = TrackingStatus.TRACKING,
             pointerX = filteredX.coerceIn(0f, screenWidthPx),
@@ -440,6 +515,17 @@ class GazeSession(
         const val REACQUIRING_MESSAGE = "Face found — hold still while tracking resumes."
         const val NO_FACE_HINT = "No face detected — hold the phone at arm's length in even light."
         const val HOLD_HINT = "Hold still — keep looking at the dot."
+        const val CALIBRATION_MESSAGE =
+            "Hold the phone comfortably — move naturally and look at each dot until the ring fills."
+        const val RECALIBRATE_MESSAGE =
+            "Recalibrating — move naturally and look at each dot until the ring fills."
+
+        const val TAP_WINDOW_MS = 500L
+        const val TAP_HISTORY_KEEP_MS = 2_000L
+        const val TAP_MIN_SAMPLES = 3
+        const val TAP_MAX_SPREAD = 0.05f
+        const val TAP_MAX_RESIDUAL_FRACTION = 0.15f
+        const val MAX_ANCHORS = 40
 
         /** Trimmed mean (20% cut from each tail) and the remaining spread per axis. */
         fun trimmedMean(values: List<Float>): Pair<Float, Float> {
@@ -453,48 +539,73 @@ class GazeSession(
         }
     }
 
+    private fun clearCalibration() {
+        calibration = null
+        calibrationPoints.clear()
+        anchorPoints.clear()
+    }
+
     private fun resetPointCounters() {
         discarded = 0
         captured = 0
-        capturedGx.clear()
-        capturedGy.clear()
+        capturedSamples.clear()
+    }
+
+    private fun clearTrackingBuffers() {
+        reacquireX.clear()
+        reacquireY.clear()
+        recentSamples.clear()
+        trackingHistory.clear()
     }
 
     private fun resetReacquisition() {
-        reacquireX.clear()
-        reacquireY.clear()
-        recentGx.clear()
-        recentGy.clear()
+        clearTrackingBuffers()
         filter.reset()
     }
 
-    private fun medianFeature(
-        xs: ArrayDeque<Float>,
-        ys: ArrayDeque<Float>
-    ): Pair<Float, Float> {
-        fun median(values: Collection<Float>): Float {
-            val sorted = values.sorted()
-            val mid = sorted.size / 2
-            return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2f
+    private fun addHistory(nowMs: Long, sample: GazeSample) {
+        trackingHistory.addLast(TimedSample(nowMs, sample))
+        while (trackingHistory.isNotEmpty() &&
+            (trackingHistory.first().timeMs < nowMs - TAP_HISTORY_KEEP_MS || trackingHistory.size > 30)
+        ) {
+            trackingHistory.removeFirst()
         }
-        return median(xs) to median(ys)
+    }
+
+    private fun medianSample(samples: Collection<GazeSample>): GazeSample {
+        val vectors = samples.map { it.captureVector() }
+        val out = FloatArray(GazeSample.CAPTURE_VECTOR_SIZE)
+        for (dim in out.indices) {
+            val sorted = vectors.map { it[dim] }.sorted()
+            val mid = sorted.size / 2
+            out[dim] = if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2f
+        }
+        return GazeSample.fromCaptureVector(out, eyesOpen = true)
     }
 
     private fun targetFor(step: CalibrationStep): Pair<Float, Float>? = when (step) {
         CalibrationStep.TOP_LEFT -> 0.1f * screenWidthPx to 0.1f * screenHeightPx
+        CalibrationStep.TOP_CENTRE -> 0.5f * screenWidthPx to 0.1f * screenHeightPx
         CalibrationStep.TOP_RIGHT -> 0.9f * screenWidthPx to 0.1f * screenHeightPx
-        CalibrationStep.BOTTOM_RIGHT -> 0.9f * screenWidthPx to 0.9f * screenHeightPx
+        CalibrationStep.MIDDLE_LEFT -> 0.1f * screenWidthPx to 0.5f * screenHeightPx
+        CalibrationStep.CENTRE -> 0.5f * screenWidthPx to 0.5f * screenHeightPx
+        CalibrationStep.MIDDLE_RIGHT -> 0.9f * screenWidthPx to 0.5f * screenHeightPx
         CalibrationStep.BOTTOM_LEFT -> 0.1f * screenWidthPx to 0.9f * screenHeightPx
-        CalibrationStep.CENTER -> 0.5f * screenWidthPx to 0.5f * screenHeightPx
+        CalibrationStep.BOTTOM_CENTRE -> 0.5f * screenWidthPx to 0.9f * screenHeightPx
+        CalibrationStep.BOTTOM_RIGHT -> 0.9f * screenWidthPx to 0.9f * screenHeightPx
         CalibrationStep.DONE -> null
     }
 
     private fun nextStep(step: CalibrationStep): CalibrationStep = when (step) {
-        CalibrationStep.TOP_LEFT -> CalibrationStep.TOP_RIGHT
-        CalibrationStep.TOP_RIGHT -> CalibrationStep.BOTTOM_RIGHT
-        CalibrationStep.BOTTOM_RIGHT -> CalibrationStep.BOTTOM_LEFT
-        CalibrationStep.BOTTOM_LEFT -> CalibrationStep.CENTER
-        CalibrationStep.CENTER -> CalibrationStep.DONE
+        CalibrationStep.TOP_LEFT -> CalibrationStep.TOP_CENTRE
+        CalibrationStep.TOP_CENTRE -> CalibrationStep.TOP_RIGHT
+        CalibrationStep.TOP_RIGHT -> CalibrationStep.MIDDLE_LEFT
+        CalibrationStep.MIDDLE_LEFT -> CalibrationStep.CENTRE
+        CalibrationStep.CENTRE -> CalibrationStep.MIDDLE_RIGHT
+        CalibrationStep.MIDDLE_RIGHT -> CalibrationStep.BOTTOM_LEFT
+        CalibrationStep.BOTTOM_LEFT -> CalibrationStep.BOTTOM_CENTRE
+        CalibrationStep.BOTTOM_CENTRE -> CalibrationStep.BOTTOM_RIGHT
+        CalibrationStep.BOTTOM_RIGHT -> CalibrationStep.DONE
         CalibrationStep.DONE -> CalibrationStep.DONE
     }
 }

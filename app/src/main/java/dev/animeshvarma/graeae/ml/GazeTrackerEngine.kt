@@ -21,6 +21,7 @@ import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import dev.animeshvarma.graeae.gaze.BlendshapeFeatures
+import dev.animeshvarma.graeae.gaze.FacePose
 import dev.animeshvarma.graeae.gaze.GazeSample
 import dev.animeshvarma.graeae.gaze.IrisFeatures
 import dev.animeshvarma.graeae.gaze.NormalizedPoint
@@ -103,7 +104,7 @@ class GazeTrackerEngine(private val context: Context) {
             .setRunningMode(RunningMode.LIVE_STREAM)
             .setNumFaces(1)
             .setOutputFaceBlendshapes(true)
-            .setOutputFacialTransformationMatrixes(false)
+            .setOutputFacialTransformationMatrixes(true)
             .setResultListener { result, _ ->
                 if (!running.get()) return@setResultListener
                 val face = result.faceLandmarks().firstOrNull()
@@ -143,8 +144,11 @@ class GazeTrackerEngine(private val context: Context) {
                         null
                     } else {
                         val points = face.map { NormalizedPoint(it.x(), it.y()) }
+                        val pose = FacePose.fromMatrix(
+                            result.facialTransformationMatrixes().orElse(null)?.firstOrNull()
+                        )
                         when (trackingModel) {
-                            TrackingModel.IRIS_LANDMARKS -> IrisFeatures.extract(points, scores)
+                            TrackingModel.IRIS_LANDMARKS -> IrisFeatures.extract(points, scores, pose)
                             TrackingModel.BLENDSHAPES -> BlendshapeFeatures.extract(scores)
                             TrackingModel.L2CS_HEAVY -> null
                         }

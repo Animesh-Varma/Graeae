@@ -14,6 +14,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -58,6 +59,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -172,7 +174,8 @@ fun HomeScreen(
             TrackingStatus.TRACKING, TrackingStatus.FACE_LOST -> TrackingScreen(
                 uiState = uiState,
                 onStop = { viewModel.stopTracking() },
-                onRecalibrate = { viewModel.recalibrate() }
+                onRecalibrate = { viewModel.recalibrate() },
+                onAnchorTap = { x, y -> viewModel.onTap(x, y) }
             )
 
             else -> IdleScreen(
@@ -370,37 +373,58 @@ private fun TrackingModelSelector(
 private fun TrackingScreen(
     uiState: GraeaeUiState,
     onStop: () -> Unit,
-    onRecalibrate: () -> Unit
+    onRecalibrate: () -> Unit,
+    onAnchorTap: (Float, Float) -> Unit
 ) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Icon(Icons.Default.Visibility, null, Modifier.size(72.dp), tint = MaterialTheme.colorScheme.primary)
-        Spacer(Modifier.height(16.dp))
-        Text("Graeae Neural Core", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(32.dp))
-        StatusCard(message = uiState.logMessage)
-        Spacer(Modifier.height(24.dp))
-        OutlinedButton(
-            onClick = onRecalibrate,
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary),
-            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
-            modifier = Modifier.fillMaxWidth().height(56.dp)
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Background tap layer: tapping where you are looking adds a drift
+        // anchor. Buttons above consume their own taps.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(uiState.status) {
+                    if (uiState.status == TrackingStatus.TRACKING) {
+                        detectTapGestures { offset -> onAnchorTap(offset.x, offset.y) }
+                    }
+                }
+        )
+        Column(
+            modifier = Modifier.fillMaxSize().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
-            Text("Recalibrate (fix drift)")
-        }
-        Spacer(Modifier.height(12.dp))
-        OutlinedButton(
-            onClick = onStop,
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.error),
-            modifier = Modifier.fillMaxWidth().height(56.dp)
-        ) {
-            Icon(Icons.Default.Stop, null)
-            Spacer(Modifier.width(8.dp))
-            Text("Terminate Tracking")
+            Icon(Icons.Default.Visibility, null, Modifier.size(72.dp), tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.height(16.dp))
+            Text("Graeae Neural Core", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(32.dp))
+            StatusCard(message = uiState.logMessage)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Tap anywhere you are looking to correct drift — no full recalibration needed.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(20.dp))
+            OutlinedButton(
+                onClick = onRecalibrate,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary),
+                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+                modifier = Modifier.fillMaxWidth().height(56.dp)
+            ) {
+                Text("Recalibrate (9 points)")
+            }
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = onStop,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.error),
+                modifier = Modifier.fillMaxWidth().height(56.dp)
+            ) {
+                Icon(Icons.Default.Stop, null)
+                Spacer(Modifier.width(8.dp))
+                Text("Terminate Tracking")
+            }
         }
     }
 }
@@ -443,12 +467,18 @@ private fun CalibrationOverlay(
 ) {
     val padX = widthPx * 0.1f
     val padY = heightPx * 0.1f
+    val midX = widthPx * 0.5f
+    val midY = heightPx * 0.5f
     val (targetX, targetY) = when (uiState.calibrationStep) {
         CalibrationStep.TOP_LEFT -> Pair(padX, padY)
+        CalibrationStep.TOP_CENTRE -> Pair(midX, padY)
         CalibrationStep.TOP_RIGHT -> Pair(widthPx - padX, padY)
-        CalibrationStep.BOTTOM_RIGHT -> Pair(widthPx - padX, heightPx - padY)
+        CalibrationStep.MIDDLE_LEFT -> Pair(padX, midY)
+        CalibrationStep.CENTRE -> Pair(midX, midY)
+        CalibrationStep.MIDDLE_RIGHT -> Pair(widthPx - padX, midY)
         CalibrationStep.BOTTOM_LEFT -> Pair(padX, heightPx - padY)
-        CalibrationStep.CENTER -> Pair(widthPx / 2f, heightPx / 2f)
+        CalibrationStep.BOTTOM_CENTRE -> Pair(midX, heightPx - padY)
+        CalibrationStep.BOTTOM_RIGHT -> Pair(widthPx - padX, heightPx - padY)
         CalibrationStep.DONE -> Pair(-100f, -100f)
     }
 
@@ -461,7 +491,7 @@ private fun CalibrationOverlay(
         ) {
             Spacer(Modifier.height(90.dp))
             Text(
-                text = "Keep your head still and hold the phone steady — move only your eyes to the dot.",
+                text = "Hold the phone comfortably and look at each dot — move naturally until the ring fills.",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
@@ -473,7 +503,7 @@ private fun CalibrationOverlay(
                 text = when {
                     hint != null -> hint
                     uiState.calibrationError != null -> "Calibration looks off: ${uiState.calibrationError}"
-                    else -> "Point ${uiState.calibrationStep.ordinal + 1} of 5 — move only your eyes to the dot and hold your gaze."
+                    else -> "Point ${uiState.calibrationStep.ordinal + 1} of ${CalibrationStep.DONE.ordinal} — look at the dot and hold your gaze."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (uiState.calibrationError != null || hint != null) {
