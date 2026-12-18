@@ -141,27 +141,67 @@ class GazeCalibratorTest {
     }
 
     @Test
-    fun `head pose is learned when it varies and compensates posture change`() {
+    fun `head pose is learned once anchors supply enough samples and compensates posture change`() {
         // The true screen point depends on iris position plus head yaw:
-        // x = -1728*t + 1404 + 20*yaw. The 3x3 grid gives yaw an independent
-        // pattern so the ridge model can separate it from iris position.
+        // x = -1728*t + 1404 + 20*yaw. Pose terms stay disabled at the base 9
+        // points and switch on once at least 15 samples exist; here 18 points
+        // (9 base + 9 anchors) with independent yaw variation pin yaw down.
         val yawPattern = listOf(
             -6f, 2f, 6f,
             5f, -3f, -5f,
             -4f, 4f, 1f
         )
         val points = gridFeatures.mapIndexed { i, (gx, gy) ->
-            val pose = HeadPose(yawDeg = yawPattern[i], pitchDeg = (i % 3 - 1) * 2f)
-            val x = trueX(gx) + 20f * yawPattern[i]
-            CalibrationPoint(sampleFor(gx, gy, pose = pose), x, trueY(gy))
-        }
+            val baseYaw = yawPattern[i]
+            listOf(baseYaw, -baseYaw).map { yaw ->
+                val pose = HeadPose(yawDeg = yaw, pitchDeg = (i % 3 - 1) * 2f)
+                val x = trueX(gx) + 20f * yaw
+                CalibrationPoint(sampleFor(gx, gy, pose = pose), x, trueY(gy))
+            }
+        }.flatten()
+        assertEquals(18, points.size)
         val calibration = success(points)
+        assertTrue(
+            "expected pose tier in diagnostics: ${calibration.diagnostics}",
+            calibration.diagnostics.contains("pose5")
+        )
 
         // Same iris position, two different head yaws: predictions must differ
         // in the direction the calibration learned.
         val (xNeg, _) = calibration.map(sampleFor(0.5f, 0.5f, pose = HeadPose(yawDeg = -5f)))
         val (xPos, _) = calibration.map(sampleFor(0.5f, 0.5f, pose = HeadPose(yawDeg = 5f)))
         assertTrue("expected yaw compensation, xNeg=$xNeg xPos=$xPos", abs(xPos - xNeg) > 20f)
+    }
+
+    @Test
+    fun `pose and other noisy features cannot move the base nine-point map`() {
+        // Regression for d83e4ef: with only 9 samples, pose/eye-look/face
+        // variation must not get coefficients that throw the pointer off.
+        val noisy = gridFeatures.mapIndexed { i, (gx, gy) ->
+            val pose = HeadPose(
+                yawDeg = (i * 7 % 11 - 5) * 1.5f,
+                pitchDeg = (i * 5 % 9 - 4) * 1.2f,
+                rollDeg = (i % 3 - 1) * 0.8f
+            )
+            val face = FaceMetrics(0.4f + i * 0.01f, 0.5f - i * 0.01f, 0.6f + i * 0.005f)
+            val look = List(8) { k -> 0.05f * ((i + k) % 5) }
+            CalibrationPoint(
+                sampleFor(gx, gy, pose = pose, face = face).copy(eyeLook = look),
+                gridTargets[i].first,
+                gridTargets[i].second
+            )
+        }
+        val calibration = success(noisy)
+        assertTrue(
+            "base 9-point tier should be iris-only: ${calibration.diagnostics}",
+            calibration.diagnostics.contains("tier=iris4")
+        )
+        // Huge pose/eye-look shifts at the centre must not move the prediction.
+        val wild = sampleFor(0.5f, 0.5f, pose = HeadPose(yawDeg = 25f, pitchDeg = -20f))
+            .copy(eyeLook = List(8) { 0.9f }, face = FaceMetrics(0.9f, 0.1f, 0.9f))
+        val (mx, my) = calibration.map(wild)
+        assertEquals(540f, mx, 60f)
+        assertEquals(1200f, my, 180f)
     }
 
     @Test

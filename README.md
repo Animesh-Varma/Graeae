@@ -32,28 +32,31 @@ network permission and no cloud component.
    validity in every model. L2CS does not fix drift and its Gaze360 weights are
    research/non-commercial — see [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
 4. **Nine-point calibration** — the user looks at a 3×3 grid of dots (10%, 50%, 90% of each
-   axis), moving the head and eyes naturally. For each point the session discards 8 settle
+   axis), holding the phone comfortably and steady. For each point the session discards 8 settle
    frames, captures 30, averages the full feature vector with 20% trimmed tails, and retakes the
-   point (with a "Hold still" hint) if the per-eye/gaze spread exceeds 0.03. Two ridge
-   regressions (one per screen axis) are fitted on the 21 base features plus 10 quadratic terms
-   in the four per-eye iris ratios, with the ridge strength chosen by leave-one-out
-   cross-validation; features that did not vary during calibration get zero weight. The
-   reported LOO residual in pixels is logged under `GraeaeML` with the fit diagnostics. The map
-   is smooth everywhere (no exact-fit centre node or triangle edges). Validation rejects too
-   little eye movement, degenerate feature geometry or an inconsistent fit (max LOO residual >
-   35% of `min(W, H)`). No slope sign is assumed.
+   point (with a "Hold still" hint) if the per-eye/gaze spread exceeds 0.015. Two smooth ridge
+   regressions (one per screen axis) are fitted with leave-one-out cross-validation (LOO) and the
+   true unpenalised-intercept hat leverage. To avoid overfitting nine noisy samples, the base map
+   uses only the four per-eye iris ratios (linear, stable per-eye affine); head pose/face-position
+   terms (yaw, pitch, faceX, faceY, scale) become eligible once 18 samples exist (base 9 + 9 tap
+   anchors), and quadratic iris terms once 30 exist. A richer tier is selected only if its LOO RMS
+   is at least 10% better than the simpler tier, otherwise the simpler stable map is kept. LOO
+   residual in pixels, tier, lambda and active features are logged under `GraeaeML`. Validation
+   rejects too little eye movement (<0.004) or degenerate feature geometry; LOO is reported as
+   quality, not a hard failure. No slope sign is assumed.
 5. **Online drift control and filtering** — tapping anywhere on the tracking screen where you
-   are actually looking adds a **tap anchor**: features from the ~0.5 s before the tap (blink
-   open, steady features) are added to a rolling buffer (up to 40) and the ridge map is refitted
-   online, so posture drift is corrected without recalibrating. A tap whose residual from the
-   current estimate is implausible (> 15% of `min(W, H)`) or whose preceding gaze was unstable is
-   ignored. A median-of-3 prefilter on the full feature vector removes single-frame landmark
-   spikes, then a tuned One Euro filter (min cutoff 0.35 Hz, beta 0.012, derivative cutoff 1.2 Hz)
-   smooths screen coordinates. With no face the pointer holds for 300 ms, then pauses with a
-   hint; closed eyes hold for up to 500 ms; a missing face is never mapped to (0, 0). After face
-   loss, the pointer stays hidden until 5 consecutive mapped samples agree within a bounded range
-   (12% of the screen); the filter then restarts from that point. A **Recalibrate (9 points)**
-   button reruns the full calibration without restarting the camera.
+   are actually looking adds a **tap anchor**: the newest stable suffix of the ~0.5 s before the
+   tap (blink open, spread <= 0.05, at least 3 samples) is added to a rolling buffer (up to 40) and
+   the ridge map is refitted online, so posture drift is corrected without recalibrating. A tap
+   more than 15% of the screen diagonal from the current estimate or with unstable gaze is
+   ignored, and the status card shows why a tap was ignored or that an anchor was saved. A
+   median-of-3 prefilter on the full feature vector removes single-frame landmark spikes, then a
+   tuned One Euro filter (min cutoff 0.35 Hz, beta 0.012, derivative cutoff 1.2 Hz) smooths screen
+   coordinates. With no face the pointer holds for 300 ms, then pauses with a hint; closed eyes
+   hold for up to 500 ms; a missing face is never mapped to (0, 0). After face loss, the pointer
+   stays hidden until 5 consecutive mapped samples agree within a bounded range (12% of the
+   screen); the filter then restarts from that point. A **Recalibrate (9 points)** button reruns
+   the full calibration without restarting the camera.
 
 ## Project layout
 

@@ -83,10 +83,25 @@ class GazeCalibration internal constructor(
 object GazeCalibrator {
     const val MIN_POINTS = 9
     const val MIN_FEATURE_RANGE = 0.004
-    const val MAX_LOO_RESIDUAL_FRACTION = 0.35
     const val VAR_FLOOR = 1e-6
     const val QUADRATIC_COUNT = 10
     const val FEATURE_COUNT = GazeSample.MODEL_FEATURE_COUNT + QUADRATIC_COUNT
+
+    /** Pose/position terms need enough samples to be estimated without overfitting. */
+    const val MIN_POINTS_FOR_POSE = 18
+
+    /** Quadratic iris terms need even more support (base 9 + accepted tap anchors). */
+    const val MIN_POINTS_FOR_QUADRATIC = 30
+
+    /** A richer tier must reduce LOO RMS by at least 10% to be selected. */
+    const val TIER_IMPROVEMENT = 0.90
+
+    // Core: per-eye iris ratios only. Linear in four features is a stable
+    // per-eye affine map for the initial 9-point calibration.
+    private val CORE_INDICES = intArrayOf(0, 1, 2, 3)
+    // Pose/position correction: yaw, pitch, face centre x/y, face scale.
+    private val POSE_INDICES = intArrayOf(4, 5, 10, 11, 12)
+    private val QUADRATIC_INDICES = IntArray(QUADRATIC_COUNT) { GazeSample.MODEL_FEATURE_COUNT + it }
 
     // Ridge strengths relative to the number of samples (so the same list
     // covers 9 calibration points and later refits with tap anchors).
@@ -121,44 +136,48 @@ object GazeCalibrator {
         return out
     }
 
-    fun solve(
-        points: List<CalibrationPoint>,
-        screenWidthPx: Float,
-        screenHeightPx: Float
-    ): CalibrationResult {
-        if (points.size < MIN_POINTS) {
-            return CalibrationResult.Failure("$MIN_POINTS calibration points are needed")
-        }
-        val minDim = minOf(screenWidthPx, screenHeightPx).toDouble()
+    private data class TierFit(
+        val activeIndices: IntArray,
+        val mean: DoubleArray,
+        val std: DoubleArray,
+        val weightsX: DoubleArray,
+        val weightsY: DoubleArray,
+        val interceptX: Double,
+        val interceptY: Double,
+        val trainingRms: Double,
+        val looRms: Double,
+        val looMax: Double,
+        val centreLoo: Double,
+        val lambda: Double,
+        val candidateCount: Int,
+        val tier: String
+    )
 
-        val rangeGx = points.maxOf { it.gx } - points.minOf { it.gx }
-        val rangeGy = points.maxOf { it.gy } - points.minOf { it.gy }
-        val rangeTLeft = points.maxOf { it.sample.tLeft } - points.minOf { it.sample.tLeft }
-        val rangeTRight = points.maxOf { it.sample.tRight } - points.minOf { it.sample.tRight }
-        val rangeVLeft = points.maxOf { it.sample.vLeft } - points.minOf { it.sample.vLeft }
-        val rangeVRight = points.maxOf { it.sample.vRight } - points.minOf { it.sample.vRight }
-        val horizontalRange = maxOf(rangeGx, rangeTLeft, rangeTRight)
-        val verticalRange = maxOf(rangeGy, rangeVLeft, rangeVRight)
-        if (horizontalRange < MIN_FEATURE_RANGE || verticalRange < MIN_FEATURE_RANGE) {
-            return CalibrationResult.Failure(
-                "not enough eye movement — look at each dot and hold it",
-                diagnostics = String.format(
-                    Locale.US,
-                    "rangeGx=%.4f rangeGy=%.4f rangeTLeft=%.4f rangeTRight=%.4f " +
-                        "rangeVLeft=%.4f rangeVRight=%.4f",
-                    rangeGx, rangeGy, rangeTLeft, rangeTRight, rangeVLeft, rangeVRight
+    internal fun tierIndices(n: Int): List<Pair<String, List<Int>>> {
+        val tiers = ArrayList<Pair<String, List<Int>>>(3)
+        tiers += "iris4" to CORE_INDICES.toList()
+        if (n >= MIN_POINTS_FOR_POSE) {
+            tiers += "iris4+pose5" to (CORE_INDICES.toList() + POSE_INDICES.toList())
+        }
+        if (n >= MIN_POINTS_FOR_QUADRATIC) {
+            tiers += "iris4+pose5+quad10" to (
+                CORE_INDICES.toList() + POSE_INDICES.toList() + QUADRATIC_INDICES.toList()
                 )
-            )
         }
+        return tiers
+    }
 
-        val n = points.size
-        val design = Array(n) { designVector(points[it].sample.modelFeatures()) }
-        val targetX = DoubleArray(n) { points[it].screenX.toDouble() }
-        val targetY = DoubleArray(n) { points[it].screenY.toDouble() }
-
+    private fun fitTier(
+        n: Int,
+        design: Array<DoubleArray>,
+        targetX: DoubleArray,
+        targetY: DoubleArray,
+        candidates: List<Int>,
+        tier: String
+    ): TierFit? {
         val mean = DoubleArray(FEATURE_COUNT)
         val std = DoubleArray(FEATURE_COUNT)
-        for (j in 0 until FEATURE_COUNT) {
+        for (j in candidates) {
             var sum = 0.0
             for (i in 0 until n) sum += design[i][j]
             val m = sum / n
@@ -170,17 +189,8 @@ object GazeCalibrator {
             }
             std[j] = sqrt(ss / n)
         }
-        val active = (0 until FEATURE_COUNT).filter { std[it] > VAR_FLOOR }
-        if (active.size < 2) {
-            return CalibrationResult.Failure(
-                "degenerate calibration geometry — retry calibration",
-                diagnostics = String.format(
-                    Locale.US,
-                    "activeFeatures=%d rangeGx=%.4f rangeGy=%.4f",
-                    active.size, rangeGx, rangeGy
-                )
-            )
-        }
+        val active = candidates.filter { std[it] > VAR_FLOOR }
+        if (active.size < 2) return null
         val p = active.size
         val z = Array(n) { i ->
             DoubleArray(p) { k -> (design[i][active[k]] - mean[active[k]]) / std[active[k]] }
@@ -188,11 +198,9 @@ object GazeCalibrator {
         val activeIndices = active.toIntArray()
         val meanActive = DoubleArray(p) { mean[active[it]] }
         val stdActive = DoubleArray(p) { std[active[it]] }
-
         val zt = Array(p) { k ->
             DoubleArray(n) { i -> z[i][k] }
         }
-
         val centreIndex = if (n > 4) 4 else -1
         var bestLambda = 0.0
         var bestScore = Double.MAX_VALUE
@@ -245,7 +253,9 @@ object GazeCalibrator {
                 val sol = choleskySolve(chol, z[i]) ?: continue
                 var dot = 0.0
                 for (k in 0 until p) dot += z[i][k] * sol[k]
-                h[i] = dot
+                // The intercept is unpenalised, so the hat matrix includes the
+                // 1/n mean term: h_ii = 1/n + z_i (Z'Z + lambda I)^-1 z_i'.
+                h[i] = 1.0 / n + dot
             }
             if (h.any { !it.isFinite() }) continue
 
@@ -285,23 +295,16 @@ object GazeCalibrator {
                 bestMeanY = meanY
             }
         }
-        if (bestScore == Double.MAX_VALUE) {
-            return CalibrationResult.Failure(
-                "calibration could not be fitted — retry calibration",
-                diagnostics = "ridge fit failed for all lambda values"
-            )
-        }
+        if (bestScore == Double.MAX_VALUE) return null
 
         var looSumSq = 0.0
         var looMax = 0.0
         var centreLoo = 0.0
         var trainSumSq = 0.0
-        var trainMax = 0.0
         for (i in 0 until n) {
             val trDx = targetX[i] - bestPredX[i]
             val trDy = targetY[i] - bestPredY[i]
             trainSumSq += trDx * trDx + trDy * trDy
-            trainMax = maxOf(trainMax, hypot(trDx, trDy))
             val denom = (1.0 - bestH[i]).coerceAtLeast(1e-8)
             val lx = (targetX[i] - bestPredX[i]) / denom
             val ly = (targetY[i] - bestPredY[i]) / denom
@@ -315,40 +318,102 @@ object GazeCalibrator {
         if (!looRms.isFinite() || !looMax.isFinite() || !trainRms.isFinite() ||
             bestWx.any { !it.isFinite() } || bestWy.any { !it.isFinite() }
         ) {
+            return null
+        }
+        return TierFit(
+            activeIndices = activeIndices,
+            mean = meanActive,
+            std = stdActive,
+            weightsX = bestWx,
+            weightsY = bestWy,
+            interceptX = bestMeanX,
+            interceptY = bestMeanY,
+            trainingRms = trainRms,
+            looRms = looRms,
+            looMax = looMax,
+            centreLoo = centreLoo,
+            lambda = bestLambda,
+            candidateCount = candidates.size,
+            tier = tier
+        )
+    }
+
+    fun solve(
+        points: List<CalibrationPoint>,
+        screenWidthPx: Float,
+        screenHeightPx: Float
+    ): CalibrationResult {
+        if (points.size < MIN_POINTS) {
+            return CalibrationResult.Failure("$MIN_POINTS calibration points are needed")
+        }
+
+        val rangeGx = points.maxOf { it.gx } - points.minOf { it.gx }
+        val rangeGy = points.maxOf { it.gy } - points.minOf { it.gy }
+        val rangeTLeft = points.maxOf { it.sample.tLeft } - points.minOf { it.sample.tLeft }
+        val rangeTRight = points.maxOf { it.sample.tRight } - points.minOf { it.sample.tRight }
+        val rangeVLeft = points.maxOf { it.sample.vLeft } - points.minOf { it.sample.vLeft }
+        val rangeVRight = points.maxOf { it.sample.vRight } - points.minOf { it.sample.vRight }
+        val horizontalRange = maxOf(rangeGx, rangeTLeft, rangeTRight)
+        val verticalRange = maxOf(rangeGy, rangeVLeft, rangeVRight)
+        if (horizontalRange < MIN_FEATURE_RANGE || verticalRange < MIN_FEATURE_RANGE) {
+            return CalibrationResult.Failure(
+                "not enough eye movement — look at each dot and hold it",
+                diagnostics = String.format(
+                    Locale.US,
+                    "rangeGx=%.4f rangeGy=%.4f rangeTLeft=%.4f rangeTRight=%.4f " +
+                        "rangeVLeft=%.4f rangeVRight=%.4f",
+                    rangeGx, rangeGy, rangeTLeft, rangeTRight, rangeVLeft, rangeVRight
+                )
+            )
+        }
+
+        val n = points.size
+        val design = Array(n) { designVector(points[it].sample.modelFeatures()) }
+        val targetX = DoubleArray(n) { points[it].screenX.toDouble() }
+        val targetY = DoubleArray(n) { points[it].screenY.toDouble() }
+
+        // Try progressively richer tiers; a richer tier is only used if it
+        // genuinely improves leave-one-out error by at least 10%, so noisy
+        // pose/quadratic terms fall back to the stable per-eye iris map.
+        var best: TierFit? = null
+        for ((tier, candidates) in tierIndices(n)) {
+            val fit = fitTier(n, design, targetX, targetY, candidates, tier) ?: continue
+            if (best == null || fit.looRms < best.looRms * TIER_IMPROVEMENT) {
+                best = fit
+            }
+        }
+        if (best == null) {
             return CalibrationResult.Failure(
                 "calibration could not be fitted — retry calibration",
-                diagnostics = "non-finite ridge solution"
+                diagnostics = "ridge fit failed for all tiers/lambda values"
             )
         }
-        val maxAllowed = MAX_LOO_RESIDUAL_FRACTION * minDim
         val diagnostics = String.format(
             Locale.US,
-            "ridge %dpt lambda=%.3g active=%d/%d LOO rms=%.1fpx max=%.1fpx centre=%.1fpx " +
-                "trainRms=%.1fpx rangeGx=%.4f rangeGy=%.4f (maxLoo<=%.1fpx)",
-            n, bestLambda, p, FEATURE_COUNT, looRms, looMax, centreLoo,
-            trainRms, rangeGx, rangeGy, maxAllowed
+            "ridge %dpt tier=%s lambda=%.3g active=%d/%d LOO rms=%.1fpx max=%.1fpx centre=%.1fpx " +
+                "trainRms=%.1fpx rangeGx=%.4f rangeGy=%.4f",
+            n, best.tier, best.lambda, best.activeIndices.size, best.candidateCount,
+            best.looRms, best.looMax, best.centreLoo,
+            best.trainingRms, rangeGx, rangeGy
         )
-        if (looMax > maxAllowed) {
-            return CalibrationResult.Failure(
-                "calibration looks inconsistent — retry calibration",
-                diagnostics = diagnostics
-            )
-        }
+        // LOO is reported as calibration quality, not a hard failure: real
+        // front cameras produce substantial vertical-feature noise, and
+        // rejecting calibration on that would leave users in a retry loop.
         return CalibrationResult.Success(
             GazeCalibration(
-                activeIndices = activeIndices,
-                mean = meanActive,
-                std = stdActive,
-                weightsX = bestWx,
-                weightsY = bestWy,
-                interceptX = bestMeanX,
-                interceptY = bestMeanY,
-                trainingResidualPx = trainRms,
-                looResidualPx = looRms,
-                maxResidualPx = looMax,
-                centreResidualPx = centreLoo,
-                lambda = bestLambda,
-                activeFeatureCount = p,
+                activeIndices = best.activeIndices,
+                mean = best.mean,
+                std = best.std,
+                weightsX = best.weightsX,
+                weightsY = best.weightsY,
+                interceptX = best.interceptX,
+                interceptY = best.interceptY,
+                trainingResidualPx = best.trainingRms,
+                looResidualPx = best.looRms,
+                maxResidualPx = best.looMax,
+                centreResidualPx = best.centreLoo,
+                lambda = best.lambda,
+                activeFeatureCount = best.activeIndices.size,
                 diagnostics = diagnostics
             )
         )

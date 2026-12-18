@@ -390,7 +390,36 @@ class GazeSessionTest {
     }
 
     @Test
-    fun `implausible or unstable taps are ignored`() {
+    fun `tap anchor uses only the stable suffix after a saccade`() {
+        val session = newSession()
+        var t = calibrate(session)
+        val (oldGx, oldGy) = featureForScreen(540f, 1200f)
+        val targetX = 810f
+        val targetY = 600f
+        val (newGx, newGy) = featureForScreen(targetX, targetY)
+        // Old fixation for ~330ms, then new fixation for ~150ms before tap.
+        repeat(10) {
+            session.onSample(GazeSample(oldGx, oldGy), t)
+            t += 33
+        }
+        repeat(5) {
+            session.onSample(GazeSample(newGx, newGy), t)
+            t += 33
+        }
+        // The whole 0.5 s window spans the saccade, but the stable suffix is
+        // the new fixation and must still be accepted.
+        val tapped = session.onTap(targetX, targetY, t)
+        assertTrue("expected stable suffix anchor: ${tapped.message}", tapped.message.contains("anchor saved"))
+        // Feedback persists briefly instead of being overwritten by the next sample.
+        val next = session.onSample(GazeSample(newGx, newGy), t + 33)
+        assertTrue("feedback should persist: ${next.message}", next.message.contains("anchor saved"))
+        // After the feedback window the normal tracking message returns.
+        val later = session.onSample(GazeSample(newGx, newGy), t + 1_700)
+        assertEquals("Tracking active.", later.message)
+    }
+
+    @Test
+    fun `implausible or unstable taps are ignored with visible feedback`() {
         val session = newSession()
         var t = calibrate(session)
         val (gx, gy) = featureForScreen(540f, 1200f)
@@ -398,12 +427,14 @@ class GazeSessionTest {
             session.onSample(GazeSample(gx, gy), t)
             t += 33
         }
-        // Tap far from the current estimate (> 15% of min screen dimension).
+        // Tap far from the current estimate (> 15% of screen diagonal).
         val far = session.onTap(108f, 2160f, t)
         assertTrue(!far.message.contains("anchor saved"))
+        assertTrue("expected rejection feedback: ${far.message}", far.message.startsWith("Tap ignored"))
         // Tap with too little recent history.
         val old = session.onTap(540f, 1200f, t + 5_000)
         assertTrue(!old.message.contains("anchor saved"))
+        assertTrue(old.message.startsWith("Tap ignored"))
         // Unstable features before the tap.
         var ts = t + 5_033
         for (i in 0 until 10) {
@@ -413,6 +444,7 @@ class GazeSessionTest {
         }
         val unstable = session.onTap(540f, 1200f, ts)
         assertTrue("unstable tap should be ignored: ${unstable.message}", !unstable.message.contains("anchor saved"))
+        assertTrue(unstable.message.startsWith("Tap ignored"))
     }
 
     @Test

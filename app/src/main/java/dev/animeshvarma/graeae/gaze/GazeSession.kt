@@ -31,7 +31,7 @@ class GazeSession(
     screenHeightPx: Float = 2400f,
     private val discardPerPoint: Int = 8,
     private val capturePerPoint: Int = 30,
-    private val maxCaptureSpread: Float = 0.03f,
+    private val maxCaptureSpread: Float = 0.015f,
     private val holdMs: Long = 300L,
     private val staleMs: Long = 500L,
     private val eyesClosedHoldMs: Long = 500L
@@ -56,6 +56,8 @@ class GazeSession(
     private var holdHintActive = false
     private var lastValidMs = 0L
     private var lastCalibrationValidMs = -1L
+    private var feedbackMessage: String? = null
+    private var feedbackUntilMs = 0L
 
     var state: GazeState = GazeState()
         private set
@@ -188,41 +190,52 @@ class GazeSession(
         val cutoff = nowMs - TAP_WINDOW_MS
         val window = trackingHistory.filter { it.timeMs in cutoff..nowMs }
         if (window.size < TAP_MIN_SAMPLES) {
-            Log.i("GraeaeML", "Anchor ignored: only ${window.size} recent samples before tap")
-            return state
+            return rejectTap("Tap ignored — no steady recent gaze; try again.", nowMs)
         }
-        val vectors = window.map { it.sample.captureVector() }
-        val avgVector = FloatArray(GazeSample.CAPTURE_VECTOR_SIZE)
-        var maxSpread = 0f
-        for (dim in 0 until GazeSample.CAPTURE_VECTOR_SIZE) {
-            val values = List(vectors.size) { vectors[it][dim] }
-            val (mean, spread) = trimmedMean(values)
-            avgVector[dim] = mean
-            if (dim <= 5) maxSpread = maxOf(maxSpread, spread)
+        // Use only the newest stable suffix of the window. A tap follows a
+        // saccade: the older part of the 0.5 s window often still contains
+        // the previous fixation, which would make the whole window look
+        // unstable.
+        var suffixStart = window.size - TAP_MIN_SAMPLES
+        var spread = spreadOf(window.subList(suffixStart, window.size))
+        while (suffixStart > 0) {
+            val trial = spreadOf(window.subList(suffixStart - 1, window.size))
+            if (trial > TAP_MAX_SPREAD) break
+            suffixStart--
+            spread = trial
         }
-        if (maxSpread > TAP_MAX_SPREAD) {
+        val stable = window.subList(suffixStart, window.size)
+        if (stable.size < TAP_MIN_SAMPLES || spread > TAP_MAX_SPREAD) {
             Log.i(
                 "GraeaeML",
-                String.format(Locale.US, "Anchor ignored: unstable gaze before tap (spread=%.4f)", maxSpread)
+                String.format(Locale.US, "Anchor ignored: unstable gaze before tap (spread=%.4f)", spread)
             )
-            return state
+            return rejectTap("Tap ignored — gaze moved before the tap; try again.", nowMs)
+        }
+        val vectors = stable.map { it.sample.captureVector() }
+        val avgVector = FloatArray(GazeSample.CAPTURE_VECTOR_SIZE)
+        for (dim in 0 until GazeSample.CAPTURE_VECTOR_SIZE) {
+            val values = List(vectors.size) { vectors[it][dim] }
+            val (mean, _) = trimmedMean(values)
+            avgVector[dim] = mean
         }
         val sample = GazeSample.fromCaptureVector(avgVector, eyesOpen = true)
         val tapX = screenX.coerceIn(0f, screenWidthPx)
         val tapY = screenY.coerceIn(0f, screenHeightPx)
         val (estX, estY) = cal.map(sample)
-        val minDim = minOf(screenWidthPx, screenHeightPx)
+        val diagonal = kotlin.math.hypot(screenWidthPx, screenHeightPx)
         val error = kotlin.math.hypot(estX - tapX, estY - tapY)
-        if (error > TAP_MAX_RESIDUAL_FRACTION * minDim) {
+        val limit = TAP_MAX_RESIDUAL_FRACTION * diagonal
+        if (error > limit) {
             Log.i(
                 "GraeaeML",
                 String.format(
                     Locale.US,
                     "Anchor ignored: tap (%.0f,%.0f) is %.0fpx from estimate (%.0f,%.0f), limit %.0fpx",
-                    tapX, tapY, error, estX, estY, TAP_MAX_RESIDUAL_FRACTION * minDim
+                    tapX, tapY, error, estX, estY, limit
                 )
             )
-            return state
+            return rejectTap("Tap ignored — too far from the pointer (${error.toInt()} px).", nowMs)
         }
         val candidate = ArrayList<CalibrationPoint>(anchorPoints.size + 1)
         candidate.addAll(anchorPoints)
@@ -240,19 +253,56 @@ class GazeSession(
                     "GraeaeML",
                     String.format(
                         Locale.US,
-                        "Anchor #%d accepted: tap=(%.0f,%.0f) estimate=(%.0f,%.0f) err=%.1fpx; %s",
-                        anchorPoints.size, tapX, tapY, estX, estY, error, result.calibration.diagnostics
+                        "Anchor #%d accepted: tap=(%.0f,%.0f) estimate=(%.0f,%.0f) err=%.1fpx samples=%d; %s",
+                        anchorPoints.size, tapX, tapY, estX, estY, error, stable.size,
+                        result.calibration.diagnostics
                     )
                 )
-                state = state.copy(message = "Tracking active — drift anchor saved (${anchorPoints.size}).")
-                state
+                return acceptTap("Tracking active — drift anchor saved (${anchorPoints.size}).", nowMs)
             }
             is CalibrationResult.Failure -> {
                 Log.w("GraeaeML", "Anchor rejected by refit: ${result.reason}; ${result.diagnostics}")
-                state
+                return rejectTap("Tap ignored — calibration refit failed.", nowMs)
             }
         }
     }
+
+    private fun spreadOf(samples: List<TimedSample>): Float {
+        if (samples.size < 2) return 0f
+        val vectors = samples.map { it.sample.captureVector() }
+        var maxSpread = 0f
+        for (dim in 0..5) {
+            val values = List(vectors.size) { vectors[it][dim] }
+            val (_, spread) = trimmedMean(values)
+            if (spread > maxSpread) maxSpread = spread
+        }
+        return maxSpread
+    }
+
+    private fun rejectTap(message: String, nowMs: Long): GazeState {
+        setFeedback(message, nowMs)
+        state = state.copy(message = message)
+        return state
+    }
+
+    private fun acceptTap(message: String, nowMs: Long): GazeState {
+        setFeedback(message, nowMs)
+        state = state.copy(message = message)
+        return state
+    }
+
+    private fun setFeedback(message: String, nowMs: Long) {
+        feedbackMessage = message
+        feedbackUntilMs = nowMs + TAP_FEEDBACK_MS
+    }
+
+    private fun clearFeedback() {
+        feedbackMessage = null
+        feedbackUntilMs = 0L
+    }
+
+    private fun trackingMessage(nowMs: Long): String =
+        if (feedbackMessage != null && nowMs < feedbackUntilMs) feedbackMessage!! else "Tracking active."
 
     /** Called periodically while tracking so face-loss/stale holds expire without a new frame. */
     fun onTick(nowMs: Long): GazeState {
@@ -325,8 +375,13 @@ class GazeSession(
         val sampleCount = vectors.size
         val pointLog = String.format(
             Locale.US,
-            "Calibration point %s: gx=%.4f gy=%.4f samples=%d spreadGx=%.4f spreadGy=%.4f maxSpread=%.4f",
-            step.name, avgVector[0], avgVector[1], sampleCount, spreadGx, spreadGy, maxSpread
+            "Calibration point %s: gx=%.4f gy=%.4f tL=%.4f vL=%.4f tR=%.4f vR=%.4f " +
+                "yaw=%.1f pitch=%.1f faceX=%.3f faceY=%.3f scale=%.3f " +
+                "samples=%d spreadGx=%.4f spreadGy=%.4f maxSpread=%.4f",
+            step.name, avgVector[0], avgVector[1], avgVector[2], avgVector[3],
+            avgVector[4], avgVector[5], avgVector[6], avgVector[7],
+            avgVector[12], avgVector[13], avgVector[14],
+            sampleCount, spreadGx, spreadGy, maxSpread
         )
         if (maxSpread > maxCaptureSpread) {
             // The gaze moved within the capture window; take this point again
@@ -372,6 +427,7 @@ class GazeSession(
             is CalibrationResult.Success -> {
                 calibration = result.calibration
                 anchorPoints.clear()
+                clearFeedback()
                 filter.reset()
                 lastValidMs = nowMs
                 Log.i("GraeaeML", "Calibration ok: ${result.calibration.diagnostics}; points=$pointsLog")
@@ -473,7 +529,7 @@ class GazeSession(
                     status = TrackingStatus.TRACKING,
                     pointerX = avgX.coerceIn(0f, screenWidthPx),
                     pointerY = avgY.coerceIn(0f, screenHeightPx),
-                    message = "Tracking active."
+                    message = trackingMessage(nowMs)
                 )
             } else {
                 resetReacquisition()
@@ -502,7 +558,7 @@ class GazeSession(
             status = TrackingStatus.TRACKING,
             pointerX = filteredX.coerceIn(0f, screenWidthPx),
             pointerY = filteredY.coerceIn(0f, screenHeightPx),
-            message = "Tracking active."
+            message = trackingMessage(nowMs)
         )
         return state
     }
@@ -516,15 +572,16 @@ class GazeSession(
         const val NO_FACE_HINT = "No face detected — hold the phone at arm's length in even light."
         const val HOLD_HINT = "Hold still — keep looking at the dot."
         const val CALIBRATION_MESSAGE =
-            "Hold the phone comfortably — move naturally and look at each dot until the ring fills."
+            "Hold the phone comfortably and steady — look at each dot until the ring fills."
         const val RECALIBRATE_MESSAGE =
-            "Recalibrating — move naturally and look at each dot until the ring fills."
+            "Recalibrating — hold steady and look at each dot until the ring fills."
 
         const val TAP_WINDOW_MS = 500L
         const val TAP_HISTORY_KEEP_MS = 2_000L
         const val TAP_MIN_SAMPLES = 3
         const val TAP_MAX_SPREAD = 0.05f
-        const val TAP_MAX_RESIDUAL_FRACTION = 0.15f
+        const val TAP_MAX_RESIDUAL_FRACTION = 0.15f // of the screen diagonal
+        const val TAP_FEEDBACK_MS = 1_500L
         const val MAX_ANCHORS = 40
 
         /** Trimmed mean (20% cut from each tail) and the remaining spread per axis. */
@@ -543,6 +600,7 @@ class GazeSession(
         calibration = null
         calibrationPoints.clear()
         anchorPoints.clear()
+        clearFeedback()
     }
 
     private fun resetPointCounters() {

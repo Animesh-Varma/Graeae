@@ -491,7 +491,7 @@ private fun CalibrationOverlay(
         ) {
             Spacer(Modifier.height(90.dp))
             Text(
-                text = "Hold the phone comfortably and look at each dot — move naturally until the ring fills.",
+                text = "Hold the phone comfortably and steady — look at each dot until the ring fills.",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
