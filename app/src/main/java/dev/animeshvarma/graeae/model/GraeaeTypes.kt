@@ -9,17 +9,25 @@ enum class TrackingStatus {
     ERROR
 }
 
+/**
+ * Edge-rich 17-point calibration order (Loupe, 22 Dec): centre first, then a
+ * serpentine perimeter (corners, edge midpoints, quarter points on the long
+ * edges), then four interior supports. Coordinates live in
+ * [dev.animeshvarma.graeae.gaze.CalibrationLayout].
+ */
 enum class CalibrationStep {
-    TOP_LEFT,
-    TOP_CENTRE,
-    TOP_RIGHT,
-    MIDDLE_LEFT,
     CENTRE,
-    MIDDLE_RIGHT,
-    BOTTOM_LEFT,
-    BOTTOM_CENTRE,
-    BOTTOM_RIGHT,
-    DONE
+    TOP_LEFT, TOP_MID, TOP_RIGHT,
+    RIGHT_UPPER, RIGHT_MID, RIGHT_LOWER,
+    BOTTOM_RIGHT, BOTTOM_MID, BOTTOM_LEFT,
+    LEFT_LOWER, LEFT_MID, LEFT_UPPER,
+    INNER_TOP_LEFT, INNER_TOP_RIGHT, INNER_BOTTOM_RIGHT, INNER_BOTTOM_LEFT,
+    DONE;
+
+    companion object {
+        val GRID_STEPS: List<CalibrationStep> = entries.filter { it != DONE }
+        val FIRST: CalibrationStep = GRID_STEPS.first()
+    }
 }
 
 /** Local gaze feature model. Both use the bundled MediaPipe Face Landmarker. */
@@ -36,9 +44,11 @@ enum class TrackingModel(val label: String) {
 
 data class GraeaeUiState(
     val status: TrackingStatus = TrackingStatus.IDLE,
-    val calibrationStep: CalibrationStep = CalibrationStep.TOP_LEFT,
+    val calibrationStep: CalibrationStep = CalibrationStep.FIRST,
     val gazeX: Float? = null,
     val gazeY: Float? = null,
+    val pointerConfidence: Float = 1f,
+    val pointerPredicted: Boolean = false,
     val logMessage: String = "Ready to calibrate.",
     val calibrationError: String? = null,
     val calibrationHint: String? = null,

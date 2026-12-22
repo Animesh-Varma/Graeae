@@ -19,24 +19,6 @@ class GazeSessionTest {
     private fun featureForScreen(x: Float, y: Float): Pair<Float, Float> =
         ((1404f - x) / 1728f) to ((y + 1200f) / 4800f)
 
-    private val gridTargets: List<Pair<Float, Float>> = buildList {
-        val xs = listOf(0.1f, 0.5f, 0.9f).map { it * width }
-        val ys = listOf(0.1f, 0.5f, 0.9f).map { it * height }
-        for (y in ys) for (x in xs) add(x to y)
-    }
-
-    private val expectedNext = listOf(
-        CalibrationStep.TOP_CENTRE,
-        CalibrationStep.TOP_RIGHT,
-        CalibrationStep.MIDDLE_LEFT,
-        CalibrationStep.CENTRE,
-        CalibrationStep.MIDDLE_RIGHT,
-        CalibrationStep.BOTTOM_LEFT,
-        CalibrationStep.BOTTOM_CENTRE,
-        CalibrationStep.BOTTOM_RIGHT,
-        CalibrationStep.DONE
-    )
-
     /** Feeds 38 frames (8 discarded, 30 captured) at one calibration target. */
     private fun feedPoint(session: GazeSession, screenX: Float, screenY: Float, startMs: Long): Long {
         val (gx, gy) = featureForScreen(screenX, screenY)
@@ -52,11 +34,10 @@ class GazeSessionTest {
         session.start()
         session.onCameraReady()
         var t = startMs
-        for (i in gridTargets.indices) {
-            t = feedPoint(session, gridTargets[i].first, gridTargets[i].second, t)
-            if (i < expectedNext.size - 1) {
-                assertEquals(expectedNext[i], session.state.calibrationStep)
-            }
+        for (step in CalibrationStep.GRID_STEPS) {
+            assertEquals(step, session.state.calibrationStep)
+            val (tx, ty) = session.targetFor(step)!!
+            t = feedPoint(session, tx, ty, t)
         }
         assertEquals(CalibrationStep.DONE, session.state.calibrationStep)
         return t
@@ -73,7 +54,7 @@ class GazeSessionTest {
 
         val ready = session.onCameraReady()
         assertEquals(TrackingStatus.CALIBRATING, ready.status)
-        assertEquals(CalibrationStep.TOP_LEFT, ready.calibrationStep)
+        assertEquals(CalibrationStep.FIRST, ready.calibrationStep)
         assertEquals(0f, ready.progress, 0.001f)
         assertTrue(ready.message.contains("look at each dot"))
     }
@@ -164,14 +145,14 @@ class GazeSessionTest {
         session.onCameraReady()
         var t = 0L
         // Identical features at every target: no eye movement.
-        repeat(9) {
+        repeat(CalibrationStep.GRID_STEPS.size) {
             repeat(38) {
                 session.onSample(GazeSample(0.5f, 0.5f), t)
                 t += 33
             }
         }
         assertEquals(TrackingStatus.CALIBRATING, session.state.status)
-        assertEquals(CalibrationStep.TOP_LEFT, session.state.calibrationStep)
+        assertEquals(CalibrationStep.FIRST, session.state.calibrationStep)
         val error = session.state.calibrationError
         assertNotNull(error)
         assertTrue("error=$error", error!!.contains("eye movement"))
@@ -182,18 +163,19 @@ class GazeSessionTest {
             session.onSample(GazeSample(0.7f, 0.3f), t)
             t += 33
         }
-        assertEquals(CalibrationStep.TOP_LEFT, session.state.calibrationStep)
+        assertEquals(CalibrationStep.FIRST, session.state.calibrationStep)
         assertEquals(error, session.state.calibrationError)
         assertNull(session.state.pointerX)
 
         val retried = session.retryCalibration()
         assertEquals(TrackingStatus.CALIBRATING, retried.status)
-        assertEquals(CalibrationStep.TOP_LEFT, retried.calibrationStep)
+        assertEquals(CalibrationStep.FIRST, retried.calibrationStep)
         assertNull(retried.calibrationError)
         assertTrue(retried.message.contains("look at each dot"))
 
-        t = feedPoint(session, 0.1f * width, 0.1f * height, t)
-        assertEquals(CalibrationStep.TOP_CENTRE, session.state.calibrationStep)
+        val (tx, ty) = session.targetFor(CalibrationStep.FIRST)!!
+        t = feedPoint(session, tx, ty, t)
+        assertEquals(CalibrationStep.TOP_LEFT, session.state.calibrationStep)
         assertNull(session.state.calibrationError)
     }
 
@@ -203,24 +185,24 @@ class GazeSessionTest {
         session.start()
         session.onCameraReady()
         var t = 0L
-        val features = listOf(
-            0.25f to 0.30f, 0.50f to 0.30f, 0.75f to 0.30f,
-            0.25f to 0.50f, 0.50f to 0.50f, 0.75f to 0.50f,
-            0.25f to 0.70f, 0.50f to 0.70f, 0.75f to 0.70f
-        )
-        for (i in gridTargets.indices) {
+        for (step in CalibrationStep.GRID_STEPS) {
+            val (tx, ty) = session.targetFor(step)!!
+            val (baseGx, gy) = featureForScreen(tx, ty)
+            val gx = 1f - baseGx
             repeat(38) {
-                session.onSample(GazeSample(features[i].first, features[i].second), t)
+                session.onSample(GazeSample(gx, gy), t)
                 t += 33
             }
         }
         assertEquals(TrackingStatus.TRACKING, session.state.status)
         assertNull(session.state.calibrationError)
 
-        val state = session.onSample(GazeSample(0.25f, 0.30f), t)
+        val (tx, ty) = session.targetFor(CalibrationStep.FIRST)!!
+        val (baseGx, gy) = featureForScreen(tx, ty)
+        val state = session.onSample(GazeSample(1f - baseGx, gy), t)
         assertEquals(TrackingStatus.TRACKING, state.status)
-        assertEquals(108f, state.pointerX!!, 40f)
-        assertEquals(240f, state.pointerY!!, 40f)
+        assertEquals(tx, state.pointerX!!, 40f)
+        assertEquals(ty, state.pointerY!!, 40f)
     }
 
     @Test
@@ -330,7 +312,7 @@ class GazeSessionTest {
 
         val recal = session.recalibrate()
         assertEquals(TrackingStatus.CALIBRATING, recal.status)
-        assertEquals(CalibrationStep.TOP_LEFT, recal.calibrationStep)
+        assertEquals(CalibrationStep.FIRST, recal.calibrationStep)
         assertNull(recal.pointerX)
         assertNull(recal.pointerY)
         assertTrue(recal.message.contains("Recalibrating"))
@@ -363,8 +345,9 @@ class GazeSessionTest {
         assertTrue("expected drift before anchor, error=$beforeError", beforeError > 70f)
 
         // Tap where the user is actually looking, a few times to let the
-        // regularised refit absorb the posture bias.
-        for (i in 0 until 3) {
+        // regularised refit absorb the posture bias (17 base points mean each
+        // anchor is one equal-weight sample).
+        for (i in 0 until 6) {
             repeat(8) {
                 session.onSample(drifted, t)
                 t += 33
@@ -571,14 +554,215 @@ class GazeSessionTest {
             session.onSample(GazeSample(gx, 0.5f), t)
             t += 33
         }
-        assertEquals(CalibrationStep.TOP_LEFT, session.state.calibrationStep)
+        assertEquals(CalibrationStep.FIRST, session.state.calibrationStep)
         assertEquals(0f, session.state.progress, 0.001f)
         assertEquals("Hold still — keep looking at the dot.", session.state.calibrationHint)
         assertNull(session.state.calibrationError)
 
-        t = feedPoint(session, 0.1f * width, 0.1f * height, t)
-        assertEquals(CalibrationStep.TOP_CENTRE, session.state.calibrationStep)
+        val (tx, ty) = session.targetFor(CalibrationStep.FIRST)!!
+        t = feedPoint(session, tx, ty, t)
+        assertEquals(CalibrationStep.TOP_LEFT, session.state.calibrationStep)
         assertNull(session.state.calibrationHint)
+    }
+
+    @Test
+    fun `calibration layout is 17 edge-rich points inside the safe inset`() {
+        val session = GazeSession(
+            screenWidthPx = width, screenHeightPx = height,
+            edgeInsetX = 44f, edgeInsetY = 60f, cornerOffsetPx = 16f
+        )
+        assertEquals(17, CalibrationStep.GRID_STEPS.size)
+        // Centre first, corners just inside the inset + bezel offset, edge
+        // midpoints on the edge inset, inner points at 30/70%.
+        val centre = session.targetFor(CalibrationStep.FIRST)!!
+        assertEquals(540f, centre.first, 0.01f)
+        assertEquals(1200f, centre.second, 0.01f)
+        val tl = session.targetFor(CalibrationStep.TOP_LEFT)!!
+        assertEquals(60f, tl.first, 0.01f)
+        assertEquals(76f, tl.second, 0.01f)
+        val tr = session.targetFor(CalibrationStep.TOP_RIGHT)!!
+        assertEquals(width - 60f, tr.first, 0.01f)
+        assertEquals(76f, tr.second, 0.01f)
+        val rm = session.targetFor(CalibrationStep.RIGHT_MID)!!
+        assertEquals(width - 44f, rm.first, 0.01f)
+        assertEquals(1200f, rm.second, 0.01f)
+        val ru = session.targetFor(CalibrationStep.RIGHT_UPPER)!!
+        assertEquals(width - 44f, ru.first, 0.01f)
+        assertEquals(600f, ru.second, 0.01f)
+        val inner = session.targetFor(CalibrationStep.INNER_TOP_LEFT)!!
+        assertEquals(0.30f * width, inner.first, 0.01f)
+        assertEquals(0.30f * height, inner.second, 0.01f)
+        assertNull(session.targetFor(CalibrationStep.DONE))
+        // All targets sit inside the safe inset band: corners/edge midpoints
+        // are at least the inset from every edge.
+        for (step in CalibrationStep.GRID_STEPS) {
+            val (x, y) = session.targetFor(step)!!
+            assertTrue("$step x=$x out of bounds", x >= 44f - 0.01f && x <= width - 44f + 0.01f)
+            assertTrue("$step y=$y out of bounds", y >= 60f - 0.01f && y <= height - 60f + 0.01f)
+        }
+        // Zones and weights follow Loupe's centre / inner / edge weighting.
+        assertEquals(CalibrationZone.CENTRE, CalibrationLayout.zone(CalibrationStep.CENTRE))
+        assertEquals(CalibrationZone.INNER, CalibrationLayout.zone(CalibrationStep.INNER_TOP_LEFT))
+        assertEquals(CalibrationZone.EDGE, CalibrationLayout.zone(CalibrationStep.TOP_MID))
+        assertEquals(1.5f, CalibrationLayout.weight(CalibrationStep.CENTRE), 0.001f)
+        assertEquals(1.25f, CalibrationLayout.weight(CalibrationStep.INNER_TOP_RIGHT), 0.001f)
+        assertEquals(1.0f, CalibrationLayout.weight(CalibrationStep.BOTTOM_MID), 0.001f)
+    }
+
+    @Test
+    fun `landscape layout puts quarter points on the long top and bottom edges`() {
+        val g = CalibrationGeometry(2400f, 1080f, insetX = 60f, insetY = 44f, cornerOffsetPx = 16f)
+        val ru = CalibrationLayout.target(CalibrationStep.RIGHT_UPPER, g)!!
+        assertEquals(0.75f * 2400f, ru.first, 0.01f)
+        assertEquals(44f, ru.second, 0.01f)
+        val lm = CalibrationLayout.target(CalibrationStep.LEFT_MID, g)!!
+        assertEquals(60f, lm.first, 0.01f)
+        assertEquals(0.5f * 1080f, lm.second, 0.01f)
+    }
+
+    @Test
+    fun `lost face coasts briefly along recent motion then hides`() {
+        val session = newSession()
+        var t = calibrate(session)
+        val y = 1200f
+        var x = 300f
+        repeat(16) {
+            val (gx, gy) = featureForScreen(x, y)
+            session.onSample(GazeSample(gx, gy), t)
+            t += 33
+            x += 18f
+        }
+        val beforeX = session.state.pointerX!!
+        val lastSampleMs = t - 33
+        val coast1 = session.onSample(null, lastSampleMs + 100)
+        assertEquals(TrackingStatus.TRACKING, coast1.status)
+        assertTrue("expected rightward coast: before=$beforeX coast=${coast1.pointerX}", coast1.pointerX!! > beforeX)
+        val coast2 = session.onSample(null, lastSampleMs + 200)
+        assertEquals(TrackingStatus.TRACKING, coast2.status)
+        assertTrue("coast should keep moving or settle: ${coast1.pointerX} -> ${coast2.pointerX}", coast2.pointerX!! >= coast1.pointerX!! - 0.01f)
+        // Bounded short coast: never a huge jump.
+        assertTrue("coast jump too large", coast2.pointerX!! - beforeX < width * 0.12f)
+        // Past the hold window the pointer still hides.
+        val lost = session.onSample(null, lastSampleMs + 350)
+        assertEquals(TrackingStatus.FACE_LOST, lost.status)
+        assertNull(lost.pointerX)
+        assertNull(lost.pointerY)
+    }
+
+    @Test
+    fun `tick after calibration but before the first sample never invents a pointer`() {
+        val session = newSession()
+        val t = calibrate(session)
+        val ticked = session.onTick(t + 50)
+        assertEquals(TrackingStatus.TRACKING, ticked.status)
+        assertNull(ticked.pointerX)
+        assertNull(ticked.pointerY)
+        val nullSample = session.onSample(null, t + 60)
+        assertEquals(TrackingStatus.TRACKING, nullSample.status)
+        assertNull(nullSample.pointerX)
+        assertNull(nullSample.pointerY)
+    }
+
+    @Test
+    fun `tick also advances the short coast while frames are missing`() {
+        val session = newSession()
+        var t = calibrate(session)
+        val y = 1200f
+        var x = 800f
+        repeat(16) {
+            val (gx, gy) = featureForScreen(x, y)
+            session.onSample(GazeSample(gx, gy), t)
+            t += 33
+            x -= 18f // moving left
+        }
+        val beforeX = session.state.pointerX!!
+        val lastSampleMs = t - 33
+        val coasted = session.onTick(lastSampleMs + 120)
+        assertEquals(TrackingStatus.TRACKING, coasted.status)
+        assertTrue("expected leftward tick coast: before=$beforeX coast=${coasted.pointerX}", coasted.pointerX!! < beforeX)
+        val lost = session.onTick(lastSampleMs + 350)
+        assertEquals(TrackingStatus.FACE_LOST, lost.status)
+        assertNull(lost.pointerX)
+    }
+
+    @Test
+    fun `blink holds the pointer and reopening at the same fixation does not jump`() {
+        val session = newSession()
+        var t = calibrate(session)
+        val (gx, gy) = featureForScreen(540f, 1200f)
+        repeat(6) {
+            session.onSample(GazeSample(gx, gy), t)
+            t += 33
+        }
+        val heldX = session.state.pointerX!!
+        val heldY = session.state.pointerY!!
+        // 180 ms blink at rest: pointer must not coast away or move.
+        repeat(6) { i ->
+            val st = session.onSample(GazeSample(gx + 0.05f, gy, eyesOpen = false), t + i * 30L)
+            assertEquals(TrackingStatus.TRACKING, st.status)
+            assertEquals(heldX, st.pointerX!!, 0.01f)
+            assertEquals(heldY, st.pointerY!!, 0.01f)
+        }
+        val reopenAt = t + 210L
+        val reopened = session.onSample(GazeSample(gx + 0.001f, gy), reopenAt)
+        assertEquals(TrackingStatus.TRACKING, reopened.status)
+        // Small fixation-consistent reopen: no jump beyond a few pixels/frame.
+        assertTrue(
+            "reopen jumped ${hypot(reopened.pointerX!! - heldX, reopened.pointerY!! - heldY)}px",
+            hypot(reopened.pointerX!! - heldX, reopened.pointerY!! - heldY) < 20f
+        )
+    }
+
+    @Test
+    fun `blink-saccade snaps to the new fixation without animating across`() {
+        val session = newSession()
+        var t = calibrate(session)
+        val (gx, gy) = featureForScreen(200f, 400f)
+        repeat(6) {
+            session.onSample(GazeSample(gx, gy), t)
+            t += 33
+        }
+        val heldX = session.state.pointerX!!
+        // Close eyes, then reopen looking far away (different corner).
+        repeat(4) { i ->
+            session.onSample(GazeSample(gx, gy, eyesOpen = false), t + i * 30L)
+        }
+        val (newGx, newGy) = featureForScreen(850f, 1800f)
+        val reopenAt = t + 150L
+        val reopened = session.onSample(GazeSample(newGx, newGy), reopenAt)
+        assertEquals(TrackingStatus.TRACKING, reopened.status)
+        assertTrue("expected snap away from held $heldX, got ${reopened.pointerX}", reopened.pointerX!! > 700f)
+        assertEquals(850f, reopened.pointerX!!, 80f)
+        assertEquals(1800f, reopened.pointerY!!, 100f)
+    }
+
+    @Test
+    fun `tick glides between samples when moving and stays still at rest`() {
+        val session = newSession()
+        var t = calibrate(session)
+        // Moving gaze: 20px/frame ~ 600 px/s.
+        var x = 300f
+        val y = 1200f
+        repeat(14) {
+            val (gx, gy) = featureForScreen(x, y)
+            session.onSample(GazeSample(gx, gy), t)
+            t += 33
+            x += 20f
+        }
+        val afterSample = session.state.pointerX!!
+        val glided = session.onTick(t + 16)
+        assertEquals(TrackingStatus.TRACKING, glided.status)
+        assertTrue("expected glide rightward: $afterSample -> ${glided.pointerX}", glided.pointerX!! > afterSample)
+        // Stationary gaze after settling: tick must not invent motion.
+        var ts = t + 33
+        val (sx, sy) = featureForScreen(540f, 1200f)
+        repeat(40) {
+            session.onSample(GazeSample(sx, sy), ts)
+            ts += 33
+        }
+        val still = session.state.pointerX!!
+        val tickedStill = session.onTick(ts + 16L)
+        assertEquals(still, tickedStill.pointerX!!, 0.5f)
     }
 
     @Test

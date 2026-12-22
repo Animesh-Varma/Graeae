@@ -38,9 +38,15 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
 
     private var ticker: Job? = null
 
-    fun setScreenDimensions(width: Float, height: Float) {
-        if (session.setScreenSize(width, height)) {
-            // The calibration was fitted for the old size.
+    fun setScreenDimensions(
+        width: Float,
+        height: Float,
+        edgeInsetX: Float = -1f,
+        edgeInsetY: Float = -1f,
+        cornerOffsetPx: Float = -1f
+    ) {
+        if (session.setScreenSize(width, height, edgeInsetX, edgeInsetY, cornerOffsetPx)) {
+            // The calibration was fitted for the old geometry.
             stopTicker()
             apply(session.state)
         }
@@ -127,6 +133,8 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
             calibrationStep = state.calibrationStep,
             gazeX = state.pointerX,
             gazeY = state.pointerY,
+            pointerConfidence = state.pointerConfidence,
+            pointerPredicted = state.pointerPredicted,
             logMessage = state.message,
             calibrationError = state.calibrationError,
             calibrationHint = state.calibrationHint,
@@ -141,7 +149,8 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private companion object {
-        const val TICK_MS = 100L
+        // Display-rate ticker for glide/coast between MediaPipe samples.
+        const val TICK_MS = 16L
         const val PREFS_NAME = "graeae_prefs"
         const val KEY_TRACKING_MODEL = "tracking_model"
     }

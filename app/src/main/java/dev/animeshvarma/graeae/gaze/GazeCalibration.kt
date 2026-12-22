@@ -1,7 +1,6 @@
 package dev.animeshvarma.graeae.gaze
 
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.sqrt
 
@@ -9,7 +8,9 @@ import kotlin.math.sqrt
 data class CalibrationPoint(
     val sample: GazeSample,
     val screenX: Float,
-    val screenY: Float
+    val screenY: Float,
+    val weight: Float = 1f,
+    val zone: CalibrationZone = CalibrationZone.AUTO
 ) {
     val gx: Float get() = sample.gx
     val gy: Float get() = sample.gy
@@ -27,18 +28,10 @@ sealed interface CalibrationResult {
 
 /**
  * Smooth regularised map from the expanded gaze/pose feature vector to screen
- * pixels. Two ridge regressions (one per screen axis) are fitted on the base
- * features (per-eye iris ratios, head pose + translation, face position/scale,
- * eye-look blendshapes) plus quadratic terms in the four per-eye iris ratios,
- * with an unpenalised intercept. The ridge strength is chosen by
- * leave-one-out cross-validation on the calibration points, and the resulting
- * LOO residual in pixels is reported as calibration quality.
- *
- * Unlike the old exact-fit five-point triangulation the map is smooth
- * everywhere, averages landmark noise, has no single centre node that warps
- * the interior, and is linear in head pose so posture changes no longer move
- * the pointer on their own. Features with no variation across the calibration
- * samples (e.g. head pose when the head was perfectly still) get zero weight.
+ * pixels. Two weighted ridge regressions (centre 1.5, inner 1.25, edge 1.0)
+ * with an unpenalised intercept are fitted per screen axis, with ridge strength
+ * chosen by weighted leave-one-out cross-validation and the true weighted hat
+ * leverage. Tiers are only accepted if weighted LOO RMS improves by >= 10%.
  */
 class GazeCalibration internal constructor(
     private val activeIndices: IntArray,
@@ -52,6 +45,8 @@ class GazeCalibration internal constructor(
     val looResidualPx: Double = 0.0,
     val maxResidualPx: Double = 0.0,
     val centreResidualPx: Double = 0.0,
+    val innerResidualPx: Double = 0.0,
+    val edgeResidualPx: Double = 0.0,
     val lambda: Double = 0.0,
     val activeFeatureCount: Int = 0,
     val diagnostics: String = ""
@@ -73,12 +68,16 @@ class GazeCalibration internal constructor(
 }
 
 /**
- * Nine-point ridge calibration.
+ * Edge-aware staged ridge calibration.
  *
- * Points are expected in 3x3 grid order (top-left, top-centre, top-right,
- * middle-left, centre, middle-right, bottom-left, bottom-centre, bottom-right).
- * Additional anchor points captured from taps may be appended; the calibration
- * is refitted on the combined set.
+ * The 17-point layout (or any n >= 9 points, plus tap anchors) is fitted with:
+ * - weighted ridge (centre 1.5, inner 1.25, edge 1.0),
+ * - weighted LOO with the unpenalised-intercept term,
+ * - pose/position tier only at n >= 15, only for pose features with real
+ *   variance, and only if LOO RMS improves by >= 10%,
+ * - quadratic iris tier only at n >= 40 and only if LOO RMS improves by >= 10%,
+ * - active feature cap n/2 (rounded up, minimum 4),
+ * - stratified centre/inner/edge LOO gates when zones are tagged.
  */
 object GazeCalibrator {
     const val MIN_POINTS = 9
@@ -87,24 +86,27 @@ object GazeCalibrator {
     const val QUADRATIC_COUNT = 10
     const val FEATURE_COUNT = GazeSample.MODEL_FEATURE_COUNT + QUADRATIC_COUNT
 
-    /** Pose/position terms need enough samples to be estimated without overfitting. */
-    const val MIN_POINTS_FOR_POSE = 18
-
-    /** Quadratic iris terms need even more support (base 9 + accepted tap anchors). */
-    const val MIN_POINTS_FOR_QUADRATIC = 30
-
-    /** A richer tier must reduce LOO RMS by at least 10% to be selected. */
+    /** Loupe 22 Dec: pose tier needs 15+ points and real head movement. */
+    const val MIN_POINTS_FOR_POSE = 15
+    const val MIN_POINTS_FOR_QUADRATIC = 40
     const val TIER_IMPROVEMENT = 0.90
 
-    // Core: per-eye iris ratios only. Linear in four features is a stable
-    // per-eye affine map for the initial 9-point calibration.
+    // Pose/position feature indices and the std each must exceed to be included.
+    private val POSE_STD_THRESHOLDS = listOf(
+        4 to 1.0,    // yaw, degrees
+        5 to 0.8,    // pitch, degrees
+        10 to 0.005, // face centre x, normalised
+        11 to 0.005, // face centre y, normalised
+        12 to 0.005  // face scale, normalised
+    )
+
+    const val CENTRE_LOO_LIMIT_FRACTION = 0.04
+    const val INNER_LOO_LIMIT_FRACTION = 0.05
+    const val EDGE_LOO_LIMIT_FRACTION = 0.07
+
     private val CORE_INDICES = intArrayOf(0, 1, 2, 3)
-    // Pose/position correction: yaw, pitch, face centre x/y, face scale.
-    private val POSE_INDICES = intArrayOf(4, 5, 10, 11, 12)
     private val QUADRATIC_INDICES = IntArray(QUADRATIC_COUNT) { GazeSample.MODEL_FEATURE_COUNT + it }
 
-    // Ridge strengths relative to the number of samples (so the same list
-    // covers 9 calibration points and later refits with tap anchors).
     private val LAMBDA_FACTORS = doubleArrayOf(
         0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0, 100.0, 300.0
     )
@@ -136,6 +138,44 @@ object GazeCalibrator {
         return out
     }
 
+    private fun poseCandidatesFor(design: Array<DoubleArray>): List<Int> {
+        val n = design.size
+        val out = ArrayList<Int>()
+        for ((index, threshold) in POSE_STD_THRESHOLDS) {
+            var sum = 0.0
+            for (i in 0 until n) sum += design[i][index]
+            val mean = sum / n
+            var ss = 0.0
+            for (i in 0 until n) {
+                val d = design[i][index] - mean
+                ss += d * d
+            }
+            if (sqrt(ss / n) >= threshold) out += index
+        }
+        return out
+    }
+
+    internal fun tierIndices(design: Array<DoubleArray>): List<Pair<String, List<Int>>> {
+        val n = design.size
+        val tiers = ArrayList<Pair<String, List<Int>>>(3)
+        val core = CORE_INDICES.toList()
+        tiers += "iris4" to core
+        if (n >= MIN_POINTS_FOR_POSE) {
+            val pose = poseCandidatesFor(design)
+            if (pose.isNotEmpty()) {
+                tiers += "iris4+pose${pose.size}" to (core + pose)
+            }
+            if (n >= MIN_POINTS_FOR_QUADRATIC) {
+                tiers += "iris4+pose${pose.size}+quad10" to (
+                    core + pose + QUADRATIC_INDICES.toList()
+                    )
+            }
+        } else if (n >= MIN_POINTS_FOR_QUADRATIC) {
+            tiers += "iris4+quad10" to (core + QUADRATIC_INDICES.toList())
+        }
+        return tiers
+    }
+
     private data class TierFit(
         val activeIndices: IntArray,
         val mean: DoubleArray,
@@ -147,50 +187,41 @@ object GazeCalibrator {
         val trainingRms: Double,
         val looRms: Double,
         val looMax: Double,
-        val centreLoo: Double,
+        val pointLoo: DoubleArray,
         val lambda: Double,
         val candidateCount: Int,
         val tier: String
     )
 
-    internal fun tierIndices(n: Int): List<Pair<String, List<Int>>> {
-        val tiers = ArrayList<Pair<String, List<Int>>>(3)
-        tiers += "iris4" to CORE_INDICES.toList()
-        if (n >= MIN_POINTS_FOR_POSE) {
-            tiers += "iris4+pose5" to (CORE_INDICES.toList() + POSE_INDICES.toList())
-        }
-        if (n >= MIN_POINTS_FOR_QUADRATIC) {
-            tiers += "iris4+pose5+quad10" to (
-                CORE_INDICES.toList() + POSE_INDICES.toList() + QUADRATIC_INDICES.toList()
-                )
-        }
-        return tiers
-    }
+    private fun maxActiveFeatures(n: Int): Int = maxOf(4, (n + 1) / 2)
 
     private fun fitTier(
         n: Int,
         design: Array<DoubleArray>,
         targetX: DoubleArray,
         targetY: DoubleArray,
+        pointWeights: DoubleArray,
         candidates: List<Int>,
         tier: String
     ): TierFit? {
+        val sumW = pointWeights.sum()
+        if (candidates.size > maxActiveFeatures(n)) return null
         val mean = DoubleArray(FEATURE_COUNT)
         val std = DoubleArray(FEATURE_COUNT)
         for (j in candidates) {
             var sum = 0.0
-            for (i in 0 until n) sum += design[i][j]
-            val m = sum / n
+            for (i in 0 until n) sum += pointWeights[i] * design[i][j]
+            val m = sum / sumW
             mean[j] = m
             var ss = 0.0
             for (i in 0 until n) {
                 val d = design[i][j] - m
-                ss += d * d
+                ss += pointWeights[i] * d * d
             }
-            std[j] = sqrt(ss / n)
+            std[j] = sqrt(ss / sumW)
         }
         val active = candidates.filter { std[it] > VAR_FLOOR }
-        if (active.size < 2) return null
+        if (active.size < 2 || active.size > maxActiveFeatures(n)) return null
         val p = active.size
         val z = Array(n) { i ->
             DoubleArray(p) { k -> (design[i][active[k]] - mean[active[k]]) / std[active[k]] }
@@ -201,7 +232,16 @@ object GazeCalibrator {
         val zt = Array(p) { k ->
             DoubleArray(n) { i -> z[i][k] }
         }
-        val centreIndex = if (n > 4) 4 else -1
+
+        var meanX = 0.0
+        var meanY = 0.0
+        for (i in 0 until n) {
+            meanX += pointWeights[i] * targetX[i]
+            meanY += pointWeights[i] * targetY[i]
+        }
+        meanX /= sumW
+        meanY /= sumW
+
         var bestLambda = 0.0
         var bestScore = Double.MAX_VALUE
         var bestWx = DoubleArray(p)
@@ -209,8 +249,6 @@ object GazeCalibrator {
         var bestH = DoubleArray(n)
         var bestPredX = DoubleArray(n)
         var bestPredY = DoubleArray(n)
-        var bestMeanX = 0.0
-        var bestMeanY = 0.0
 
         for (factor in LAMBDA_FACTORS) {
             val lambda = factor * n
@@ -218,29 +256,21 @@ object GazeCalibrator {
             for (r in 0 until p) {
                 for (c in r until p) {
                     var sum = 0.0
-                    for (i in 0 until n) sum += zt[r][i] * zt[c][i]
+                    for (i in 0 until n) sum += pointWeights[i] * zt[r][i] * zt[c][i]
                     if (r == c) sum += lambda
                     a[r][c] = sum
                     a[c][r] = sum
                 }
             }
             val chol = cholesky(a) ?: continue
-            var meanX = 0.0
-            var meanY = 0.0
-            for (i in 0 until n) {
-                meanX += targetX[i]
-                meanY += targetY[i]
-            }
-            meanX /= n
-            meanY /= n
             val bX = DoubleArray(p)
             val bY = DoubleArray(p)
             for (k in 0 until p) {
                 var sx = 0.0
                 var sy = 0.0
                 for (i in 0 until n) {
-                    sx += zt[k][i] * (targetX[i] - meanX)
-                    sy += zt[k][i] * (targetY[i] - meanY)
+                    sx += pointWeights[i] * zt[k][i] * (targetX[i] - meanX)
+                    sy += pointWeights[i] * zt[k][i] * (targetY[i] - meanY)
                 }
                 bX[k] = sx
                 bY[k] = sy
@@ -253,9 +283,9 @@ object GazeCalibrator {
                 val sol = choleskySolve(chol, z[i]) ?: continue
                 var dot = 0.0
                 for (k in 0 until p) dot += z[i][k] * sol[k]
-                // The intercept is unpenalised, so the hat matrix includes the
-                // 1/n mean term: h_ii = 1/n + z_i (Z'Z + lambda I)^-1 z_i'.
-                h[i] = 1.0 / n + dot
+                // Weighted ridge with an unpenalised intercept:
+                // h_ii = w_i * (1/S + z_i (Z'WZ + lambda I)^-1 z_i').
+                h[i] = pointWeights[i] * (1.0 / sumW + dot)
             }
             if (h.any { !it.isFinite() }) continue
 
@@ -279,10 +309,10 @@ object GazeCalibrator {
                 }
                 val lx = (targetX[i] - fx) / denom
                 val ly = (targetY[i] - fy) / denom
-                score += lx * lx + ly * ly
+                score += pointWeights[i] * (lx * lx + ly * ly)
             }
             if (!ok) continue
-            score /= n
+            score /= sumW
             if (score < bestScore) {
                 bestScore = score
                 bestLambda = lambda
@@ -291,30 +321,28 @@ object GazeCalibrator {
                 bestH = h
                 bestPredX = predX
                 bestPredY = predY
-                bestMeanX = meanX
-                bestMeanY = meanY
             }
         }
         if (bestScore == Double.MAX_VALUE) return null
 
         var looSumSq = 0.0
         var looMax = 0.0
-        var centreLoo = 0.0
         var trainSumSq = 0.0
+        val pointLoo = DoubleArray(n)
         for (i in 0 until n) {
             val trDx = targetX[i] - bestPredX[i]
             val trDy = targetY[i] - bestPredY[i]
-            trainSumSq += trDx * trDx + trDy * trDy
+            trainSumSq += pointWeights[i] * (trDx * trDx + trDy * trDy)
             val denom = (1.0 - bestH[i]).coerceAtLeast(1e-8)
             val lx = (targetX[i] - bestPredX[i]) / denom
             val ly = (targetY[i] - bestPredY[i]) / denom
             val err = hypot(lx, ly)
-            looSumSq += err * err
+            pointLoo[i] = err
+            looSumSq += pointWeights[i] * err * err
             looMax = maxOf(looMax, err)
-            if (i == centreIndex) centreLoo = err
         }
-        val trainRms = sqrt(trainSumSq / n)
-        val looRms = sqrt(looSumSq / n)
+        val trainRms = sqrt(trainSumSq / sumW)
+        val looRms = sqrt(looSumSq / sumW)
         if (!looRms.isFinite() || !looMax.isFinite() || !trainRms.isFinite() ||
             bestWx.any { !it.isFinite() } || bestWy.any { !it.isFinite() }
         ) {
@@ -326,16 +354,29 @@ object GazeCalibrator {
             std = stdActive,
             weightsX = bestWx,
             weightsY = bestWy,
-            interceptX = bestMeanX,
-            interceptY = bestMeanY,
+            interceptX = meanX,
+            interceptY = meanY,
             trainingRms = trainRms,
             looRms = looRms,
             looMax = looMax,
-            centreLoo = centreLoo,
+            pointLoo = pointLoo,
             lambda = bestLambda,
             candidateCount = candidates.size,
             tier = tier
         )
+    }
+
+    private fun sliceRms(points: List<CalibrationPoint>, pointLoo: DoubleArray, zone: CalibrationZone): Double? {
+        var sum = 0.0
+        var count = 0
+        for (i in points.indices) {
+            if (points[i].zone == zone) {
+                val e = pointLoo[i]
+                sum += e * e
+                count++
+            }
+        }
+        return if (count == 0) null else sqrt(sum / count)
     }
 
     fun solve(
@@ -346,6 +387,7 @@ object GazeCalibrator {
         if (points.size < MIN_POINTS) {
             return CalibrationResult.Failure("$MIN_POINTS calibration points are needed")
         }
+        val minDim = minOf(screenWidthPx, screenHeightPx).toDouble()
 
         val rangeGx = points.maxOf { it.gx } - points.minOf { it.gx }
         val rangeGy = points.maxOf { it.gy } - points.minOf { it.gy }
@@ -371,13 +413,13 @@ object GazeCalibrator {
         val design = Array(n) { designVector(points[it].sample.modelFeatures()) }
         val targetX = DoubleArray(n) { points[it].screenX.toDouble() }
         val targetY = DoubleArray(n) { points[it].screenY.toDouble() }
+        val pointWeights = DoubleArray(n) { points[it].weight.toDouble().coerceAtLeast(0.01) }
 
         // Try progressively richer tiers; a richer tier is only used if it
-        // genuinely improves leave-one-out error by at least 10%, so noisy
-        // pose/quadratic terms fall back to the stable per-eye iris map.
+        // genuinely improves weighted LOO error by at least 10%.
         var best: TierFit? = null
-        for ((tier, candidates) in tierIndices(n)) {
-            val fit = fitTier(n, design, targetX, targetY, candidates, tier) ?: continue
+        for ((tier, candidates) in tierIndices(design)) {
+            val fit = fitTier(n, design, targetX, targetY, pointWeights, candidates, tier) ?: continue
             if (best == null || fit.looRms < best.looRms * TIER_IMPROVEMENT) {
                 best = fit
             }
@@ -388,17 +430,57 @@ object GazeCalibrator {
                 diagnostics = "ridge fit failed for all tiers/lambda values"
             )
         }
+
+        val centreSlice = sliceRms(points, best.pointLoo, CalibrationZone.CENTRE)
+        val innerSlice = sliceRms(points, best.pointLoo, CalibrationZone.INNER)
+        val edgeSlice = sliceRms(points, best.pointLoo, CalibrationZone.EDGE)
+        var nearestCentreLoo = 0.0
+        var bestCentreDist = Double.MAX_VALUE
+        for (i in 0 until n) {
+            val dx = targetX[i] - screenWidthPx / 2.0
+            val dy = targetY[i] - screenHeightPx / 2.0
+            val d = dx * dx + dy * dy
+            if (d < bestCentreDist) {
+                bestCentreDist = d
+                nearestCentreLoo = best.pointLoo[i]
+            }
+        }
+        val centreRms = centreSlice ?: nearestCentreLoo
+
         val diagnostics = String.format(
             Locale.US,
-            "ridge %dpt tier=%s lambda=%.3g active=%d/%d LOO rms=%.1fpx max=%.1fpx centre=%.1fpx " +
-                "trainRms=%.1fpx rangeGx=%.4f rangeGy=%.4f",
+            "ridge %dpt tier=%s lambda=%.3g active=%d/%d weightedLOO rms=%.1fpx max=%.1fpx " +
+                "centre=%.1fpx inner=%s edge=%s trainRms=%.1fpx rangeGx=%.4f rangeGy=%.4f",
             n, best.tier, best.lambda, best.activeIndices.size, best.candidateCount,
-            best.looRms, best.looMax, best.centreLoo,
+            best.looRms, best.looMax, centreRms,
+            innerSlice?.let { String.format(Locale.US, "%.1fpx", it) } ?: "n/a",
+            edgeSlice?.let { String.format(Locale.US, "%.1fpx", it) } ?: "n/a",
             best.trainingRms, rangeGx, rangeGy
         )
-        // LOO is reported as calibration quality, not a hard failure: real
-        // front cameras produce substantial vertical-feature noise, and
-        // rejecting calibration on that would leave users in a retry loop.
+
+        // Stratified gates only when points carry zone tags (the 17-point grid).
+        if (centreSlice != null || innerSlice != null || edgeSlice != null) {
+            val centreLimit = CENTRE_LOO_LIMIT_FRACTION * minDim
+            val innerLimit = INNER_LOO_LIMIT_FRACTION * minDim
+            val edgeLimit = EDGE_LOO_LIMIT_FRACTION * minDim
+            val failed = when {
+                centreSlice != null && centreSlice > centreLimit ->
+                    "calibration looks off at the centre — retry calibration"
+                innerSlice != null && innerSlice > innerLimit ->
+                    "calibration looks off inside the screen — retry calibration"
+                edgeSlice != null && edgeSlice > edgeLimit ->
+                    "calibration looks off at the screen edges — retry calibration"
+                else -> null
+            }
+            if (failed != null) {
+                return CalibrationResult.Failure(
+                    failed,
+                    diagnostics = "$diagnostics (limits centre<=${"%.0f".format(centreLimit)} " +
+                        "inner<=${"%.0f".format(innerLimit)} edge<=${"%.0f".format(edgeLimit)}px)"
+                )
+            }
+        }
+
         return CalibrationResult.Success(
             GazeCalibration(
                 activeIndices = best.activeIndices,
@@ -411,7 +493,9 @@ object GazeCalibrator {
                 trainingResidualPx = best.trainingRms,
                 looResidualPx = best.looRms,
                 maxResidualPx = best.looMax,
-                centreResidualPx = best.centreLoo,
+                centreResidualPx = centreRms,
+                innerResidualPx = innerSlice ?: 0.0,
+                edgeResidualPx = edgeSlice ?: 0.0,
                 lambda = best.lambda,
                 activeFeatureCount = best.activeIndices.size,
                 diagnostics = diagnostics

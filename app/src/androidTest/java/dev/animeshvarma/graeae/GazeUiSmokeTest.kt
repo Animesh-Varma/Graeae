@@ -46,7 +46,7 @@ class GazeUiSmokeTest {
         val calibrating = compose.onAllNodesWithText("look at each dot", substring = true)
             .fetchSemanticsNodes().isNotEmpty()
         if (calibrating) {
-            compose.onNodeWithText("Point 1 of 9 — look at the dot and hold your gaze.").assertIsDisplayed()
+            compose.onNodeWithText("Point 1 of 17 — look at the dot and hold your gaze.").assertIsDisplayed()
             // The emulated front feed has no face, so the guidance must surface after the grace period.
             compose.waitUntil(timeoutMillis = 6_000) {
                 compose.onAllNodesWithText("No face detected", substring = true)

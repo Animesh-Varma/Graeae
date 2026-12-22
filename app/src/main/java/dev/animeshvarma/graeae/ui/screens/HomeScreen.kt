@@ -70,6 +70,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import dev.animeshvarma.graeae.GraeaeViewModel
+import dev.animeshvarma.graeae.gaze.CalibrationGeometry
+import dev.animeshvarma.graeae.gaze.CalibrationLayout
 import dev.animeshvarma.graeae.ml.GazeTrackerEngine
 import dev.animeshvarma.graeae.model.CalibrationStep
 import dev.animeshvarma.graeae.model.GraeaeUiState
@@ -151,9 +153,22 @@ fun HomeScreen(
         val density = LocalDensity.current
         val widthPx = with(density) { maxWidth.toPx() }
         val heightPx = with(density) { maxHeight.toPx() }
+        // Loupe 22 Dec edge-rich layout inset: max(16dp, 2.5% of side),
+        // top/bottom capped at 48dp; corners sit 6dp further in for the bezel.
+        // At least 44px keeps the 40px target ring + 3px stroke unclipped.
+        val minInsetPx = with(density) { 16.dp.toPx() }.coerceAtLeast(44f)
+        val edgeInsetX = maxOf(minInsetPx, 0.025f * widthPx)
+        val edgeInsetY = minOf(
+            maxOf(minInsetPx, 0.025f * heightPx),
+            with(density) { 48.dp.toPx() }
+        )
+        val cornerOffsetPx = with(density) { 6.dp.toPx() }
+        val calibrationGeometry = remember(widthPx, heightPx, edgeInsetX, edgeInsetY, cornerOffsetPx) {
+            CalibrationGeometry(widthPx, heightPx, edgeInsetX, edgeInsetY, cornerOffsetPx)
+        }
 
-        LaunchedEffect(widthPx, heightPx) {
-            viewModel.setScreenDimensions(widthPx, heightPx)
+        LaunchedEffect(widthPx, heightPx, edgeInsetX, edgeInsetY, cornerOffsetPx) {
+            viewModel.setScreenDimensions(widthPx, heightPx, edgeInsetX, edgeInsetY, cornerOffsetPx)
         }
 
         when (uiState.status) {
@@ -164,8 +179,7 @@ fun HomeScreen(
 
             TrackingStatus.CALIBRATING -> CalibrationOverlay(
                 uiState = uiState,
-                widthPx = widthPx,
-                heightPx = heightPx,
+                geometry = calibrationGeometry,
                 progress = calibrationProgress,
                 onRetry = { viewModel.retryCalibration() },
                 onCancel = { viewModel.stopTracking() }
@@ -189,7 +203,8 @@ fun HomeScreen(
         val px = uiState.gazeX
         val py = uiState.gazeY
         if (uiState.status == TrackingStatus.TRACKING && px != null && py != null) {
-            GazePointer(x = px, y = py)
+            val pointerAlpha = if (uiState.pointerConfidence < 0.75f) 0.55f else 1f
+            GazePointer(x = px, y = py, alpha = pointerAlpha)
         }
     }
 }
@@ -459,28 +474,14 @@ private fun InitializingScreen(
 @Composable
 private fun CalibrationOverlay(
     uiState: GraeaeUiState,
-    widthPx: Float,
-    heightPx: Float,
+    geometry: CalibrationGeometry,
     progress: Float,
     onRetry: () -> Unit,
     onCancel: () -> Unit
 ) {
-    val padX = widthPx * 0.1f
-    val padY = heightPx * 0.1f
-    val midX = widthPx * 0.5f
-    val midY = heightPx * 0.5f
-    val (targetX, targetY) = when (uiState.calibrationStep) {
-        CalibrationStep.TOP_LEFT -> Pair(padX, padY)
-        CalibrationStep.TOP_CENTRE -> Pair(midX, padY)
-        CalibrationStep.TOP_RIGHT -> Pair(widthPx - padX, padY)
-        CalibrationStep.MIDDLE_LEFT -> Pair(padX, midY)
-        CalibrationStep.CENTRE -> Pair(midX, midY)
-        CalibrationStep.MIDDLE_RIGHT -> Pair(widthPx - padX, midY)
-        CalibrationStep.BOTTOM_LEFT -> Pair(padX, heightPx - padY)
-        CalibrationStep.BOTTOM_CENTRE -> Pair(midX, heightPx - padY)
-        CalibrationStep.BOTTOM_RIGHT -> Pair(widthPx - padX, heightPx - padY)
-        CalibrationStep.DONE -> Pair(-100f, -100f)
-    }
+    val step = uiState.calibrationStep
+    val (targetX, targetY) = CalibrationLayout.target(step, geometry)
+        ?: Pair(-100f, -100f)
 
     Box(modifier = Modifier.fillMaxSize()) {
         AutoCalibrationTarget(x = targetX, y = targetY, progress = progress)
@@ -489,7 +490,7 @@ private fun CalibrationOverlay(
             modifier = Modifier.fillMaxSize().padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(Modifier.height(90.dp))
+            Spacer(Modifier.height(48.dp))
             Text(
                 text = "Hold the phone comfortably and steady — look at each dot until the ring fills.",
                 style = MaterialTheme.typography.titleLarge,
@@ -531,7 +532,8 @@ private fun CalibrationOverlay(
             ) {
                 Text("Cancel", fontWeight = FontWeight.SemiBold)
             }
-            Spacer(Modifier.height(24.dp))
+            // Keep the bottom 5x5 calibration row (edge-inset dot) clear of Cancel.
+            Spacer(Modifier.height(48.dp))
         }
     }
 }

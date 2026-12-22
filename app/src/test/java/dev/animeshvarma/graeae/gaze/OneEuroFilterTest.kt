@@ -48,17 +48,58 @@ class OneEuroFilterTest {
     }
 
     @Test
-    fun `beta makes the filter speed-adaptive`() {
+    fun `beta makes the filter speed-adaptive above the noise floor`() {
         fun step(beta: Double): Float {
-            val filter = OneEuroFilter(beta = beta)
+            // Disable the raw-step fast-path so only beta differs.
+            val filter = OneEuroFilter(betaPerUnit = beta, fastOnStep = 10.0)
             var t = 0L
             filter.filter(0f, 0f, t)
             for (i in 1..10) filter.filter(0f, 0f, (i * 33L).also { t = it })
             return filter.filter(200f, 0f, t + 33L).first
         }
         val slow = step(beta = 0.0)
-        val fast = step(beta = 0.02)
-        assertTrue("beta=0 moved $slow, beta=0.02 moved $fast", fast > slow)
+        val fast = step(beta = 20.0)
+        assertTrue("beta=0 moved $slow, beta=20 moved $fast", fast > slow)
+    }
+
+    @Test
+    fun `saccade fast-path opens the cutoff immediately for a large raw step`() {
+        fun step(fastOnStep: Double): Float {
+            val filter = OneEuroFilter(fastOnStep = fastOnStep)
+            var t = 0L
+            filter.filter(0f, 0f, t)
+            for (i in 1..10) filter.filter(0f, 0f, (i * 33L).also { t = it })
+            return filter.filter(200f, 0f, t + 33L).first
+        }
+        val gated = step(fastOnStep = 0.025)
+        val ungated = step(fastOnStep = 10.0)
+        assertTrue("gated=$gated ungated=$ungated", gated > ungated)
+    }
+
+    @Test
+    fun `gap longer than 250ms resets the filter`() {
+        val filter = OneEuroFilter()
+        filter.filter(0f, 0f, 0L)
+        filter.filter(500f, 500f, 33L)
+        val (x, y) = filter.filter(900f, 400f, 1_000L)
+        assertEquals(900f, x, 0.001f)
+        assertEquals(400f, y, 0.001f)
+    }
+
+    @Test
+    fun `small steady jitter is smoothed to sub-pixel motion`() {
+        val filter = OneEuroFilter()
+        var minOut = Float.MAX_VALUE
+        var maxOut = -Float.MAX_VALUE
+        for (i in 0 until 120) {
+            val raw = if (i % 2 == 0) 496f else 504f // 8px peak-to-peak jitter
+            val (out, _) = filter.filter(raw, 500f, i * 33L)
+            if (i >= 90) {
+                if (out < minOut) minOut = out
+                if (out > maxOut) maxOut = out
+            }
+        }
+        assertTrue("output range ${maxOut - minOut}", maxOut - minOut < 1.5f)
     }
 
     @Test

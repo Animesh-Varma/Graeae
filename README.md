@@ -31,32 +31,38 @@ network permission and no cloud component.
    vector. All models use the same calibration and gating pipeline. Eye-blink blendshapes gate
    validity in every model. L2CS does not fix drift and its Gaze360 weights are
    research/non-commercial — see [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
-4. **Nine-point calibration** — the user looks at a 3×3 grid of dots (10%, 50%, 90% of each
-   axis), holding the phone comfortably and steady. For each point the session discards 8 settle
-   frames, captures 30, averages the full feature vector with 20% trimmed tails, and retakes the
-   point (with a "Hold still" hint) if the per-eye/gaze spread exceeds 0.015. Two smooth ridge
-   regressions (one per screen axis) are fitted with leave-one-out cross-validation (LOO) and the
-   true unpenalised-intercept hat leverage. To avoid overfitting nine noisy samples, the base map
-   uses only the four per-eye iris ratios (linear, stable per-eye affine); head pose/face-position
-   terms (yaw, pitch, faceX, faceY, scale) become eligible once 18 samples exist (base 9 + 9 tap
-   anchors), and quadratic iris terms once 30 exist. A richer tier is selected only if its LOO RMS
-   is at least 10% better than the simpler tier, otherwise the simpler stable map is kept. LOO
-   residual in pixels, tier, lambda and active features are logged under `GraeaeML`. Validation
-   rejects too little eye movement (<0.004) or degenerate feature geometry; LOO is reported as
-   quality, not a hard failure. No slope sign is assumed.
-5. **Online drift control and filtering** — tapping anywhere on the tracking screen where you
-   are actually looking adds a **tap anchor**: the newest stable suffix of the ~0.5 s before the
-   tap (blink open, spread <= 0.05, at least 3 samples) is added to a rolling buffer (up to 40) and
-   the ridge map is refitted online, so posture drift is corrected without recalibrating. A tap
-   more than 15% of the screen diagonal from the current estimate or with unstable gaze is
-   ignored, and the status card shows why a tap was ignored or that an anchor was saved. A
-   median-of-3 prefilter on the full feature vector removes single-frame landmark spikes, then a
-   tuned One Euro filter (min cutoff 0.35 Hz, beta 0.012, derivative cutoff 1.2 Hz) smooths screen
-   coordinates. With no face the pointer holds for 300 ms, then pauses with a hint; closed eyes
-   hold for up to 500 ms; a missing face is never mapped to (0, 0). After face loss, the pointer
-   stays hidden until 5 consecutive mapped samples agree within a bounded range (12% of the
-   screen); the filter then restarts from that point. A **Recalibrate (9 points)** button reruns
-   the full calibration without restarting the camera.
+4. **17-point edge-rich calibration** — Loupe's 22 Dec layout: centre first, then a serpentine
+   perimeter (4 corners, 4 edge midpoints, 4 quarter points on the two long edges in portrait or
+   landscape), then 4 interior supports at 30%/70%. Targets sit inside the content area minus a
+   safe inset (`max(16dp, 2.5% of side)`, top/bottom capped at 48dp, corners +6dp for the bezel),
+   cutting the uncalibrated edge band from 10% to ~2.5–4%. For each point the session discards 8
+   settle frames, captures 30, averages the full feature vector with 20% trimmed tails, and
+   retakes the point if the per-eye/gaze spread exceeds 0.015. Two weighted ridge regressions
+   (centre weight 1.5, inner 1.25, edge 1.0) are fitted per screen axis with weighted
+   leave-one-out CV and the true unpenalised-intercept leverage. The base map uses the four per-eye
+   iris ratios; pose/position terms (yaw, pitch, faceX, faceY, scale) are eligible at ≥15 points
+   only when each feature's std exceeds its movement threshold (yaw ≥1°, pitch ≥0.8°, face/scale
+   ≥0.005), quadratic iris terms only at ≥40 points, and a richer tier only if weighted LOO RMS
+   improves by ≥10% (active features capped at ~n/2). Centre/inner/edge LOO slices are reported
+   and gated (`0.04/0.05/0.07 × min(W,H)` px) when zones are tagged. Diagnostics are logged under
+   `GraeaeML`. No slope sign is assumed.
+5. **Online drift control, smoothing and short prediction** — tapping anywhere on the tracking
+   screen where you are actually looking adds a **tap anchor**: the newest stable suffix of the
+   ~0.5 s before the tap (blink open, spread <= 0.05, at least 3 samples) is added to a rolling
+   buffer (up to 40) and the ridge map is refitted online; taps that exceed 15% of the screen
+   diagonal, fail the spread check, or worsen edge LOO past its limit are rejected with visible
+   feedback. Filtering: median-of-3 on features, map, One Euro (min cutoff 0.35 Hz, derivative
+   cutoff 0.8 Hz, speed gain 6 per normalised u/s with a 0.10 u/s noise floor, 8 Hz saccade
+   fast-path for raw steps >0.025 u held 130 ms, dt clamped 8–100 ms, gaps >250 ms reset), clamp
+   after filtering. A 16 ms ticker glides the pointer up to one frame (33 ms) between samples
+   using the filter velocity when above the noise floor. On loss/uncertainty the pointer coasts
+   with a least-squares velocity over the last 4 accepted samples within 120 ms (displacement
+   floor 0.02 u, cap 3 u/s), exponential damping (tau 100 ms, horizon 160 ms, max 5% of
+   `min(W,H)`), dims to alpha 0.55 while confidence <0.75, then freezes until the hold expires
+   (300 ms no face, 500 ms eyes closed). Blinks hold the pointer (never coast) and reset filter
+   velocity; reopening near the held point resumes smoothly, a blink-saccade snaps. After face
+   loss the pointer hides until 5 stable samples agree within 12% of the screen. A **Recalibrate
+   (17 points)** button reruns calibration in place.
 
 ## Project layout
 
@@ -94,16 +100,19 @@ device it enters the calibration overlay, otherwise it checks the visible camera
    you return. Choose a **Tracking model** if you want to compare the experimental blendshape model;
    **Iris landmarks (default)** is selected first.
 2. Tap **Initiate Neural Calibration**. The screen shows "Starting camera…" until the camera is
-   bound, then the nine calibration dots (3×3 grid, row by row from top-left to bottom-right).
-   Hold your gaze on each dot until its ring fills; move naturally as you would in use.
+   bound, then 17 calibration dots: centre first, then perimeter edge/corner/quarter dots, then
+   four inner dots. Each point takes about 1.3 s, so the full pass is roughly 20–25 s. Hold
+   your gaze on each dot until its ring fills, keeping the phone steady.
 3. If no face is found for about 1.5 s, the overlay says "No face detected — hold the phone at
    arm's length in even light." (or "Eyes closed — look at the dot."). If the calibration is
-   rejected (not enough eye movement, degenerate or inconsistent fit) the reason is held on
-   screen and a **Retry calibration** button restarts the nine points.
-4. Once calibrated, the pointer follows your gaze. If it drifts as posture or eye geometry
-   changes, tap anywhere you are actually looking to add a drift anchor (the map refits online);
-   **Recalibrate (9 points)** reruns the full calibration if needed. **Terminate Tracking** or
-   **Cancel** stops the camera.
+   rejected (not enough eye movement, degenerate/failed fit, or a centre/inner/edge LOO slice
+   over its limit) the reason is held on screen and a **Retry calibration** button restarts the
+   17 points.
+4. Once calibrated, the pointer follows your gaze smoothly, glides at display rate, dims and
+   coasts briefly if tracking is lost, and holds (never coasts) through blinks. If it drifts as
+   posture or eye geometry changes, tap anywhere you are actually looking to add a drift anchor
+   (the map refits online); **Recalibrate (17 points)** reruns the full calibration if needed.
+   **Terminate Tracking** or **Cancel** stops the camera.
 
 ## Privacy
 

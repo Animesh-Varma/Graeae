@@ -163,7 +163,7 @@ class GazeCalibratorTest {
         val calibration = success(points)
         assertTrue(
             "expected pose tier in diagnostics: ${calibration.diagnostics}",
-            calibration.diagnostics.contains("pose5")
+            calibration.diagnostics.contains("pose")
         )
 
         // Same iris position, two different head yaws: predictions must differ
@@ -252,6 +252,73 @@ class GazeCalibratorTest {
         val flatFeatures = List(9) { 0.5f to 0.5f }
         val result = GazeCalibrator.solve(synthetic(features = flatFeatures), width, height)
         assertTrue(result is CalibrationResult.Failure)
+    }
+
+    @Test
+    fun `zoned grid passes slice gates and logs centre inner and edge LOO`() {
+        val zoned = synthetic().mapIndexed { i, p ->
+            val zone = when (i) {
+                4 -> CalibrationZone.CENTRE
+                1, 3, 5, 7 -> CalibrationZone.INNER
+                else -> CalibrationZone.EDGE
+            }
+            p.copy(
+                weight = when (zone) {
+                    CalibrationZone.CENTRE -> 1.5f
+                    CalibrationZone.INNER -> 1.25f
+                    else -> 1.0f
+                },
+                zone = zone
+            )
+        }
+        val calibration = success(zoned)
+        val diag = calibration.diagnostics
+        assertTrue("diagnostics=$diag", diag.contains("inner=") && diag.contains("edge="))
+        assertTrue("edge=${calibration.edgeResidualPx}", calibration.edgeResidualPx > 0.0)
+    }
+
+    @Test
+    fun `noisy perimeter samples fail the edge slice gate`() {
+        val noisyEdges = synthetic().mapIndexed { i, p ->
+            val isEdge = i == 0 || i == 2 || i == 6 || i == 8
+            val zone = if (i == 4) CalibrationZone.CENTRE else if (isEdge) CalibrationZone.EDGE else CalibrationZone.INNER
+            // Non-affine per-corner noise so a linear map cannot absorb it.
+            val noise = when (i) {
+                0 -> 0.12f to 0.10f
+                2 -> -0.06f to 0.04f
+                6 -> 0.07f to -0.11f
+                8 -> -0.04f to -0.06f
+                else -> 0f to 0f
+            }
+            val dx = noise.first
+            val dy = noise.second
+            p.copy(
+                sample = sampleFor(p.gx + dx, p.gy + dy),
+                weight = if (zone == CalibrationZone.CENTRE) 1.5f else if (zone == CalibrationZone.INNER) 1.25f else 1f,
+                zone = zone
+            )
+        }
+        val result = GazeCalibrator.solve(noisyEdges, width, height)
+        assertTrue("expected slice gate failure, got $result", result is CalibrationResult.Failure)
+        val failure = result as CalibrationResult.Failure
+        assertTrue("reason=${failure.reason}", failure.reason.contains("looks off"))
+        assertTrue("diagnostics=${failure.diagnostics}", failure.diagnostics.contains("edge="))
+    }
+
+    @Test
+    fun `pose tier is not selected when head pose does not vary`() {
+        // 18 points with constant pose: the pose tier must stay inactive.
+        val doubled = gridFeatures.flatMap { (gx, gy) ->
+            listOf(
+                CalibrationPoint(sampleFor(gx, gy), trueX(gx), trueY(gy)),
+                CalibrationPoint(sampleFor(gx, gy), trueX(gx), trueY(gy))
+            )
+        }
+        val calibration = success(doubled)
+        assertTrue(
+            "expected iris-only tier: ${calibration.diagnostics}",
+            calibration.diagnostics.contains("tier=iris4") && !calibration.diagnostics.contains("pose")
+        )
     }
 
     @Test

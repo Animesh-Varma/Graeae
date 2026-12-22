@@ -13,17 +13,17 @@ import androidx.compose.ui.graphics.drawscope.Stroke
  * Smoothing happens once, in the One Euro filter, so there is no spring here.
  */
 @Composable
-fun GazePointer(x: Float, y: Float) {
+fun GazePointer(x: Float, y: Float, alpha: Float = 1f) {
     val pointerColor = MaterialTheme.colorScheme.primary
     Canvas(modifier = Modifier.fillMaxSize()) {
         drawCircle(
-            color = pointerColor,
+            color = pointerColor.copy(alpha = alpha),
             radius = 36f,
             center = Offset(x, y),
             style = Stroke(width = 8f)
         )
         drawCircle(
-            color = pointerColor.copy(alpha = 0.5f),
+            color = pointerColor.copy(alpha = 0.5f * alpha),
             radius = 12f,
             center = Offset(x, y)
         )
