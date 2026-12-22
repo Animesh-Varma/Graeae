@@ -31,21 +31,22 @@ network permission and no cloud component.
    vector. All models use the same calibration and gating pipeline. Eye-blink blendshapes gate
    validity in every model. L2CS does not fix drift and its Gaze360 weights are
    research/non-commercial — see [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
-4. **17-point edge-rich calibration** — Loupe's 22 Dec layout: centre first, then a serpentine
-   perimeter (4 corners, 4 edge midpoints, 4 quarter points on the two long edges in portrait or
-   landscape), then 4 interior supports at 30%/70%. Targets sit inside the content area minus a
-   safe inset (`max(16dp, 2.5% of side)`, top/bottom capped at 48dp, corners +6dp for the bezel),
-   cutting the uncalibrated edge band from 10% to ~2.5–4%. For each point the session discards 8
-   settle frames, captures 30, averages the full feature vector with 20% trimmed tails, and
-   retakes the point if the per-eye/gaze spread exceeds 0.015. Two weighted ridge regressions
-   (centre weight 1.5, inner 1.25, edge 1.0) are fitted per screen axis with weighted
-   leave-one-out CV and the true unpenalised-intercept leverage. The base map uses the four per-eye
-   iris ratios; pose/position terms (yaw, pitch, faceX, faceY, scale) are eligible at ≥15 points
-   only when each feature's std exceeds its movement threshold (yaw ≥1°, pitch ≥0.8°, face/scale
-   ≥0.005), quadratic iris terms only at ≥40 points, and a richer tier only if weighted LOO RMS
-   improves by ≥10% (active features capped at ~n/2). Centre/inner/edge LOO slices are reported
-   and gated (`0.04/0.05/0.07 × min(W,H)` px) when zones are tagged. Diagnostics are logged under
-   `GraeaeML`. No slope sign is assumed.
+4. **Selectable calibration detail (Quick 9 / Standard 17 / Detailed 25)** — stored in prefs and
+   chosen on the home screen. All presets use safe edge-inset targets (`max(16dp, 2.5% of side)`,
+   top/bottom capped at 48dp, corners +6dp) and fit weighted ridge regressions (centre 1.5, inner
+   1.25, edge 1.0) with weighted leave-one-out CV and true unpenalised-intercept leverage. Quick
+   (default alternative, ~12 s): centre + 4 corners + 4 edge midpoints, iris4 linear only.
+   Standard (default, ~22 s): Loupe's 17-point edge-rich layout adding long-edge quarters and
+   inner 30/70 points, iris4 + gated pose tier. Detailed (~32 s): Standard plus remaining edge
+   quarters and inner midpoints (25 points), iris4 + gated pose + gated quadratic square terms
+   (`tL²,tR²,vL²,vR²`). Pose terms need ≥15 points and per-feature movement variance (yaw ≥1°,
+   pitch ≥0.8°, face/scale ≥0.005); squares need ≥25 points; a richer tier is selected only if
+   weighted LOO RMS improves ≥10% (active features capped near n/2). Each point discards 8 settle
+   frames, captures 30 (retakes if spread > 0.02). Centre/inner/edge LOO slices are logged;
+   Loupe's strict 0.04/0.05/0.07 soft thresholds are warnings, while hard gates reject only gross
+   inconsistency (centre/global > 0.45×minDim, inner/edge > 0.35×minDim, any point > 1.10×minDim)
+   because the real Pixel 9 17-point capture measured centre 288 px / inner 154 / edge 233.
+   Diagnostics are logged under `GraeaeML`. No slope sign is assumed.
 5. **Online drift control, smoothing and short prediction** — tapping anywhere on the tracking
    screen where you are actually looking adds a **tap anchor**: the newest stable suffix of the
    ~0.5 s before the tap (blink open, spread <= 0.05, at least 3 samples) is added to a rolling
@@ -116,19 +117,20 @@ device it enters the calibration overlay, otherwise it checks the visible camera
    If access is denied, the card offers **Open settings** and **Try again**; the app re-checks when
    you return. Choose a **Tracking model** if you want to compare the experimental blendshape model;
    **Iris landmarks (default)** is selected first.
-2. Tap **Initiate Neural Calibration**. The screen shows "Starting camera…" until the camera is
-   bound, then 17 calibration dots: centre first, then perimeter edge/corner/quarter dots, then
-   four inner dots. Each point takes about 1.3 s, so the full pass is roughly 20–25 s. Hold
-   your gaze on each dot until its ring fills, keeping the phone steady.
+2. Choose a **Calibration detail** preset on the home screen: **Quick (9 points)**, **Standard
+   (17 points, default)** or **Detailed (25 points)**. Tap **Initiate Neural Calibration**. The
+   screen shows "Starting camera…" until the camera is bound, then the dots for that preset
+   (centre first; progress copy shows "Point X of N"). Each point takes ~1.3 s (Quick ~12 s,
+   Standard ~22 s, Detailed ~32 s). Hold your gaze on each dot until its ring fills, keeping the
+   phone steady.
 3. If no face is found for about 1.5 s, the overlay says "No face detected — hold the phone at
    arm's length in even light." (or "Eyes closed — look at the dot."). If the calibration is
-   rejected (not enough eye movement, degenerate/failed fit, or a centre/inner/edge LOO slice
-   over its limit) the reason is held on screen and a **Retry calibration** button restarts the
-   17 points.
+   rejected (not enough eye movement, degenerate/failed fit, or grossly inconsistent LOO) the
+   reason is held on screen and a **Retry calibration** button restarts the preset's points.
 4. Once calibrated, the pointer follows your gaze smoothly, glides at display rate, dims and
    coasts briefly if tracking is lost, and holds (never coasts) through blinks. If it drifts as
    posture or eye geometry changes, tap anywhere you are actually looking to add a drift anchor
-   (the map refits online); **Recalibrate (17 points)** reruns the full calibration if needed.
+   (the map refits online); **Recalibrate (N points)** reruns the full calibration if needed.
    **Terminate Tracking** or **Cancel** stops the camera.
 5. **Overlay modes**: open **Overlay settings** (from the idle or tracking screen) to pick
    Show/Dim/Blur, adjust hole size, edge softness, darkness, pointer/crosshair, blur radius and

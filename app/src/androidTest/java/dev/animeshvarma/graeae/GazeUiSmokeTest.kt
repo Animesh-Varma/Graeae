@@ -33,6 +33,8 @@ class GazeUiSmokeTest {
     fun idleShowsStartControl() {
         compose.onNodeWithText("Graeae Neural Core").assertIsDisplayed()
         compose.onNodeWithText("Initiate Neural Calibration").assertIsDisplayed()
+        compose.onNodeWithText("Calibration detail").assertIsDisplayed()
+        compose.onNodeWithText("Standard (17 points)").assertIsDisplayed()
     }
 
     @Test

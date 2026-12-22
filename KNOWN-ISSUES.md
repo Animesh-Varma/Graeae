@@ -7,7 +7,7 @@ as verified here.
 
 - No physical front camera was available while this build was written: the emulator front feeds had
   no face (synthetic scene; host webcam frames were not delivered to the emulator). Face detection,
-  iris extraction, 17-point edge calibration convergence, weighted ridge/slice LOO gates,
+  iris extraction, Quick/Standard/Detailed calibration convergence, weighted ridge/slice LOO gates,
   pose-conditioned accuracy, tap-anchor refitting, pointer accuracy, mirroring/sign on real
   hardware, blink gating, One Euro feel, display-rate glide, latency, coasting behaviour and
   thermal behaviour are **unverified** on the 22 Dec build.
@@ -21,32 +21,30 @@ as verified here.
 - The emulator instrumentation test covers camera open, the calibration overlay and the camera-error
   state only; a successful calibration is proven by JVM tests with synthetic iris data, not on a
   device.
-- The drift fixes (per-eye features, head pose/translation conditioning, weighted 17-point ridge
+- The drift fixes (per-eye features, head pose/translation conditioning, weighted preset ridge
   map, tap anchors) are unit-tested on synthetic data; the magnitude of each effect on the Pixel 9's
   front camera has **not** been measured on a face. In particular, head-pose weights can only be
   learned if the pose actually varies during calibration or through tap anchors.
 
 ## Calibration
 
-- Calibration uses Loupe's 17-point edge-rich layout: centre first, then 4 corners, 4 edge
-  midpoints, 4 quarter points on the two long edges (portrait left/right; landscape top/bottom),
-  then 4 inner points at 30%/70%. Targets sit at `max(16dp, 2.5% of side)` inset (top/bottom
-  capped at 48dp, corners +6dp for bezel), leaving ~2.5-4% edge band instead of 10%. Each point
-  takes ~1.3 s (8 discarded + 30 captured frames at ~30 fps, ~20-25 s total) and is retaken if
-  the trimmed gaze/per-eye spread exceeds 0.015. Hold the phone steady during capture. Tradeoff:
-  longer than the previous 9-point flow, shorter than the alternative 25-point 5×5 grid.
-- The tiered ridge map is weighted (centre 1.5, inner 1.25, edge 1.0), selects regularisation by
-  weighted LOO with correct unpenalised-intercept leverage, enables pose/position terms at >=15
-  points only for features exceeding movement-variance thresholds, enables quadratic iris terms
-  only at >=40 points, caps active features near n/2, and accepts a richer tier only if weighted
-  LOO RMS improves >=10%. Stratified centre/inner/edge LOO slices are logged and gated at
-  0.04/0.05/0.07 of `min(W,H)` px (≈43/54/76 px on 1080); these thresholds are starting points
-  from Loupe's memo and are **unverified/tunable** on the real front camera, so a clean-looking
-  calibration could still be rejected or a noisy one accepted until measured on device. LOO,
-  tier, lambda, active features and slice values are logged under `GraeaeML` ("Calibration point
-  ..." also logs per-eye, yaw/pitch and face metrics, "Calibration ok:", "Calibration failed:").
-  Failure thresholds also include fewer than 9 points, range < 0.004 on gaze/per-eye features,
-  fewer than 2 varying features, or a failed fit.
+- Calibration detail is user-selectable (persisted `calibration_preset`): **Quick (9)** =
+  centre + 4 corners + 4 edge midpoints, iris4 only (~12 s); **Standard (17, default)** =
+  Loupe's edge-rich layout with long-edge quarters + inner 30/70 points, iris4 + gated pose
+  (~22 s); **Detailed (25)** = Standard + remaining edge quarters + 4 inner midpoints, iris4 +
+  gated pose + gated quadratic squares (tL²,tR²,vL²,vR²) (~32 s). Targets sit at
+  `max(16dp, 2.5% of side)` inset (top/bottom capped 48dp, corners +6dp). Each point takes ~1.3 s
+  (8 discarded + 30 captured frames) and retakes if trimmed spread exceeds 0.02.
+- **23 Dec calibration failure fix:** the 17-point capture on Pixel 9 succeeded at every dot but
+  was rejected by Loupe's strict slice gates (real weighted LOO: rms 219.6 px, centre 287.6,
+  inner 153.8, edge 232.6, train 161.8; strict limits were 43/54/76 px). Those strict limits
+  are now logged as `softWarnings`; hard gates reject only gross inconsistency (centre/global
+  >0.45×minDim, inner/edge >0.35×minDim, any point >1.10×minDim) plus geometry/range/fit checks.
+  Pose/quadratic/squares tiers remain LOO-gated (>=10% improvement) with movement-variance gates;
+  Detailed's 25 points enable the squares tier (iris4+squares4 improved real 17pt LOO 220→167 px,
+  centre 287→108 px in offline analysis). The relaxed hard limits and Detailed tier are
+  unit-tested with the real Pixel 9 capture fixture and synthetic data, but long-run behaviour on
+  more faces/lighting still needs measurement.
 - There is no explicit head-pose gate on sample validity: validity uses face presence and blink
   blendshapes only. Extreme head angles can degrade iris ratios; they are now also features in the
   fit, but no hard rejection is applied.
@@ -60,11 +58,11 @@ as verified here.
   fixation are excluded instead of rejecting the whole window. A refit is rejected if it worsens
   edge LOO beyond its limit by >10% (the absolute-limit guard avoids rejecting useful anchors on
   a near-zero synthetic baseline). Ignored/saved taps show feedback on the tracking screen for
-  ~1.5 s. Up to 40 anchors are kept; each accepted tap refits the ridge map on the 17 base points
+  ~1.5 s. Up to 40 anchors are kept; each accepted tap refits the ridge map on the preset's base points
   plus anchors. A slow unlabelled centre bias and a single-dot re-anchor
   prompt were **not** implemented: without a label a slow bias cannot tell drift from an
   off-centre fixation, and tap anchors already provide labelled updates at any point on screen.
-  The full 17-point recalibration remains as a manual fallback.
+  The preset's full recalibration remains as a manual fallback.
 - MediaPipe's `datatransport` stats logger may print harmless `TransportRuntime ... ACCESS_NETWORK_STATE`
   warnings when connectivity changes; the permission is stripped and no upload is possible.
 
@@ -155,7 +153,7 @@ as verified here.
 - The bundled `l2cs_gaze_fp16.tflite` (ResNet-50, L2CS-Net trained on Gaze360, ~48 MB) is
   experimental and selectable on the home screen. It does **not** solve calibration drift: it is a
   generic appearance gaze model with no notion of this screen or the user's posture, so it still
-  needs per-user calibration and drift handling (the same 17-point ridge map and tap anchors apply).
+  needs per-user calibration and drift handling (the same preset ridge map and tap anchors apply).
 - **Licence/provenance:** L2CS code is MIT, but the Gaze360-trained weights are
   research/non-commercial only under the Gaze360 dataset terms. The provenance of the local
   `.tflite` conversion from `litert-community/L2CS-Gaze360-LiteRT` is unverified. This asset must

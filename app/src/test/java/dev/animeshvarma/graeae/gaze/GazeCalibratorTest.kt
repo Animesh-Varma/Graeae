@@ -322,6 +322,83 @@ class GazeCalibratorTest {
     }
 
     @Test
+    fun `real Pixel 9 17-point Standard calibration succeeds with relaxed hard gates`() {
+        fun realPoint(
+            tL: Float, vL: Float, tR: Float, vR: Float,
+            yaw: Float, pitch: Float, fx: Float, fy: Float, scale: Float,
+            x: Float, y: Float, zone: CalibrationZone, weight: Float
+        ) = CalibrationPoint(
+            GazeSample(
+                gx = (tL + tR) / 2f, gy = (vL + vR) / 2f,
+                tLeft = tL, vLeft = vL, tRight = tR, vRight = vR,
+                pose = HeadPose(yawDeg = yaw, pitchDeg = pitch),
+                face = FaceMetrics(fx, fy, scale)
+            ),
+            x, y, weight, zone
+        )
+        // Actual 23 Dec Pixel 9 capture that failed the old strict slice gates.
+        val points = listOf(
+            realPoint(0.5511f, -0.0463f, 0.4574f, -0.0401f, -2.1f, -7.9f, 0.473f, 0.649f, 0.760f, 540f, 1094f, CalibrationZone.CENTRE, 1.5f),
+            realPoint(0.5491f, -0.0706f, 0.4743f, -0.0627f, -2.3f, -10.5f, 0.477f, 0.638f, 0.758f, 60f, 70f, CalibrationZone.EDGE, 1f),
+            realPoint(0.5431f, -0.0725f, 0.4520f, -0.0652f, -3.9f, -11.7f, 0.467f, 0.630f, 0.749f, 540f, 55f, CalibrationZone.EDGE, 1f),
+            realPoint(0.5207f, -0.0768f, 0.4229f, -0.0696f, -3.4f, -11.4f, 0.469f, 0.629f, 0.752f, 1020f, 70f, CalibrationZone.EDGE, 1f),
+            realPoint(0.5274f, -0.0694f, 0.4274f, -0.0653f, -3.5f, -10.0f, 0.477f, 0.634f, 0.753f, 1036f, 547f, CalibrationZone.EDGE, 1f),
+            realPoint(0.5312f, -0.0514f, 0.4358f, -0.0488f, -3.5f, -9.1f, 0.469f, 0.639f, 0.758f, 1036f, 1094f, CalibrationZone.EDGE, 1f),
+            realPoint(0.5319f, -0.0388f, 0.4399f, -0.0351f, -3.5f, -9.1f, 0.466f, 0.643f, 0.760f, 1036f, 1641f, CalibrationZone.EDGE, 1f),
+            realPoint(0.5333f, -0.0340f, 0.4567f, -0.0313f, -3.8f, -10.7f, 0.475f, 0.640f, 0.755f, 1020f, 2118f, CalibrationZone.EDGE, 1f),
+            realPoint(0.5528f, -0.0338f, 0.4808f, -0.0313f, -4.1f, -12.2f, 0.475f, 0.636f, 0.748f, 540f, 2133f, CalibrationZone.EDGE, 1f),
+            realPoint(0.5662f, -0.0347f, 0.5063f, -0.0318f, -4.2f, -13.8f, 0.479f, 0.634f, 0.739f, 60f, 2118f, CalibrationZone.EDGE, 1f),
+            realPoint(0.5725f, -0.0384f, 0.5100f, -0.0353f, -4.2f, -13.8f, 0.477f, 0.635f, 0.740f, 44f, 1641f, CalibrationZone.EDGE, 1f),
+            realPoint(0.5776f, -0.0448f, 0.5045f, -0.0412f, -3.7f, -13.2f, 0.476f, 0.634f, 0.741f, 44f, 1094f, CalibrationZone.EDGE, 1f),
+            realPoint(0.5705f, -0.0578f, 0.5077f, -0.0539f, -3.7f, -13.1f, 0.476f, 0.631f, 0.743f, 44f, 547f, CalibrationZone.EDGE, 1f),
+            realPoint(0.5556f, -0.0578f, 0.4813f, -0.0545f, -3.6f, -13.1f, 0.479f, 0.632f, 0.742f, 324f, 656f, CalibrationZone.INNER, 1.25f),
+            realPoint(0.5400f, -0.0560f, 0.4578f, -0.0537f, -3.6f, -12.9f, 0.480f, 0.632f, 0.743f, 756f, 656f, CalibrationZone.INNER, 1.25f),
+            realPoint(0.5432f, -0.0418f, 0.4693f, -0.0383f, -3.8f, -13.3f, 0.486f, 0.636f, 0.741f, 756f, 1532f, CalibrationZone.INNER, 1.25f),
+            realPoint(0.5624f, -0.0411f, 0.4927f, -0.0364f, -3.8f, -13.3f, 0.487f, 0.635f, 0.740f, 324f, 1532f, CalibrationZone.INNER, 1.25f)
+        )
+        val result = GazeCalibrator.solve(points, width, height, CalibrationTier.IRIS4_POSE)
+        assertTrue("expected real capture to pass, got $result", result is CalibrationResult.Success)
+        val cal = (result as CalibrationResult.Success).calibration
+        assertTrue("diagnostics=${cal.diagnostics}", cal.diagnostics.contains("tier=iris4"))
+        assertTrue("edge=${cal.edgeResidualPx}", cal.edgeResidualPx < GazeCalibrator.EDGE_LOO_LIMIT_FRACTION * width)
+        assertTrue("centre=${cal.centreResidualPx}", cal.centreResidualPx < GazeCalibrator.CENTRE_LOO_LIMIT_FRACTION * width)
+        assertTrue("diagnostics=${cal.diagnostics}", cal.diagnostics.contains("softWarnings="))
+    }
+
+    @Test
+    fun `detailed 25-point preset enables squares tier and standard does not`() {
+        val points = ArrayList<CalibrationPoint>()
+        val xs = listOf(0.1f, 0.3f, 0.5f, 0.7f, 0.9f).map { it * width }
+        val ys = listOf(0.1f, 0.3f, 0.5f, 0.7f, 0.9f).map { it * height }
+        for (row in 0 until 5) for (col in 0 until 5) {
+            val gx = 0.75f - 0.5f * col / 4f
+            val gy = 0.30f + 0.4f * row / 4f
+            val tx = trueX(gx) + 700f * (gy - 0.5f) * (gy - 0.5f)
+            val ty = trueY(gy) + 500f * (gx - 0.5f) * (gx - 0.5f)
+            val zone = when {
+                row == 2 && col == 2 -> CalibrationZone.CENTRE
+                row == 0 || row == 4 || col == 0 || col == 4 -> CalibrationZone.EDGE
+                else -> CalibrationZone.INNER
+            }
+            val weight = when (zone) {
+                CalibrationZone.CENTRE -> 1.5f
+                CalibrationZone.INNER -> 1.25f
+                else -> 1f
+            }
+            points += CalibrationPoint(sampleFor(gx, gy), tx, ty, weight, zone)
+        }
+        val detailed = GazeCalibrator.solve(points, width, height, CalibrationTier.IRIS4_POSE_SQUARES)
+        assertTrue("detailed should succeed: $detailed", detailed is CalibrationResult.Success)
+        val detailedCal = (detailed as CalibrationResult.Success).calibration
+        assertTrue("diagnostics=${detailedCal.diagnostics}", detailedCal.diagnostics.contains("squares4"))
+
+        val standard = GazeCalibrator.solve(points, width, height, CalibrationTier.IRIS4_POSE)
+        assertTrue("standard should succeed: $standard", standard is CalibrationResult.Success)
+        val standardCal = (standard as CalibrationResult.Success).calibration
+        assertTrue("standard must not use squares: ${standardCal.diagnostics}", !standardCal.diagnostics.contains("squares4"))
+    }
+
+    @Test
     fun `horizontal and vertical signs move the pointer the user's way`() {
         val calibration = success(synthetic())
         val (leftX, _) = calibration.map(sampleFor(0.75f, 0.30f))

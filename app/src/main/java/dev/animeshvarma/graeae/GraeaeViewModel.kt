@@ -8,6 +8,7 @@ import android.os.IBinder
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.animeshvarma.graeae.gaze.CalibrationPreset
 import dev.animeshvarma.graeae.gaze.GazeState
 import dev.animeshvarma.graeae.model.GraeaeUiState
 import dev.animeshvarma.graeae.model.TrackingModel
@@ -37,7 +38,10 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
     private val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _uiState = MutableStateFlow(
-        GraeaeUiState(trackingModel = loadTrackingModel())
+        GraeaeUiState(
+            trackingModel = loadTrackingModel(),
+            calibrationPreset = loadCalibrationPreset()
+        )
     )
     val uiState: StateFlow<GraeaeUiState> = _uiState.asStateFlow()
 
@@ -74,6 +78,7 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
                     s.overlayState.collect { state -> _overlayState.value = state }
                 }
             }
+            s.setCalibrationPreset(_uiState.value.calibrationPreset)
             pendingGeometry?.let { g ->
                 s.setScreenGeometry(
                     g.widthPx, g.heightPx, g.edgeInsetX, g.edgeInsetY, g.cornerOffsetPx,
@@ -132,6 +137,28 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
     private fun loadTrackingModel(): TrackingModel {
         val saved = prefs.getString(KEY_TRACKING_MODEL, null)
         return TrackingModel.entries.firstOrNull { it.name == saved } ?: TrackingModel.IRIS_LANDMARKS
+    }
+
+    private fun loadCalibrationPreset(): CalibrationPreset {
+        val saved = prefs.getString(KEY_CALIBRATION_PRESET, null)
+        return CalibrationPreset.entries.firstOrNull { it.name == saved } ?: CalibrationPreset.DEFAULT
+    }
+
+    fun setCalibrationPreset(preset: CalibrationPreset) {
+        if (_uiState.value.calibrationPreset == preset) return
+        prefs.edit().putString(KEY_CALIBRATION_PRESET, preset.name).apply()
+        _calibrationProgress.value = 0f
+        _uiState.value = _uiState.value.copy(
+            status = dev.animeshvarma.graeae.model.TrackingStatus.IDLE,
+            gazeX = null,
+            gazeY = null,
+            logMessage = "${preset.label} calibration (${preset.pointCount} points) selected — ready to calibrate.",
+            calibrationError = null,
+            calibrationHint = null,
+            calibrationPreset = preset
+        )
+        val s = service
+        if (s != null) s.setCalibrationPreset(preset) else pendingActions.addLast { it.setCalibrationPreset(preset) }
     }
 
     fun setTrackingModel(model: TrackingModel) {
@@ -222,7 +249,8 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
             logMessage = state.message,
             calibrationError = state.calibrationError,
             calibrationHint = state.calibrationHint,
-            trackingModel = overlay.trackingModel
+            trackingModel = overlay.trackingModel,
+            calibrationPreset = overlay.calibrationPreset
         )
         _calibrationProgress.value = state.progress
     }
@@ -239,5 +267,6 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
     private companion object {
         const val PREFS_NAME = "graeae_prefs"
         const val KEY_TRACKING_MODEL = "tracking_model"
+        const val KEY_CALIBRATION_PRESET = "calibration_preset"
     }
 }

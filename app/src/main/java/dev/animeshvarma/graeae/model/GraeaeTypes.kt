@@ -1,5 +1,7 @@
 package dev.animeshvarma.graeae.model
 
+import dev.animeshvarma.graeae.gaze.CalibrationPreset
+
 enum class TrackingStatus {
     IDLE,
     INITIALIZING,
@@ -22,6 +24,9 @@ enum class CalibrationStep {
     BOTTOM_RIGHT, BOTTOM_MID, BOTTOM_LEFT,
     LEFT_LOWER, LEFT_MID, LEFT_UPPER,
     INNER_TOP_LEFT, INNER_TOP_RIGHT, INNER_BOTTOM_RIGHT, INNER_BOTTOM_LEFT,
+    // Detailed (25-point) extras: quarters on the remaining edges + inner midpoints.
+    TOP_Q1, TOP_Q3, BOTTOM_Q1, BOTTOM_Q3,
+    INNER_MID_TOP, INNER_MID_BOTTOM, INNER_MID_LEFT, INNER_MID_RIGHT,
     DONE;
 
     companion object {
@@ -52,5 +57,6 @@ data class GraeaeUiState(
     val logMessage: String = "Ready to calibrate.",
     val calibrationError: String? = null,
     val calibrationHint: String? = null,
-    val trackingModel: TrackingModel = TrackingModel.IRIS_LANDMARKS
+    val trackingModel: TrackingModel = TrackingModel.IRIS_LANDMARKS,
+    val calibrationPreset: CalibrationPreset = CalibrationPreset.DEFAULT
 )

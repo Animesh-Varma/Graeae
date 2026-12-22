@@ -78,6 +78,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import dev.animeshvarma.graeae.GraeaeViewModel
 import dev.animeshvarma.graeae.gaze.CalibrationGeometry
 import dev.animeshvarma.graeae.gaze.CalibrationLayout
+import dev.animeshvarma.graeae.gaze.CalibrationPreset
 import dev.animeshvarma.graeae.model.CalibrationStep
 import dev.animeshvarma.graeae.model.GraeaeUiState
 import dev.animeshvarma.graeae.model.TrackingModel
@@ -254,6 +255,7 @@ fun HomeScreen(
                     uiState = uiState,
                     overlayState = overlayState,
                     overlayModeLabel = overlaySettings.mode.label,
+                    calibrationPointCount = uiState.calibrationPreset.pointCount,
                     canDrawOverlays = hasOverlayPermission,
                     onStop = { viewModel.stopTracking() },
                     onRecalibrate = { viewModel.recalibrate() },
@@ -275,6 +277,7 @@ fun HomeScreen(
                     onStart = { viewModel.startCalibration() },
                     onStop = { viewModel.stopTracking() },
                     onModelSelected = { viewModel.setTrackingModel(it) },
+                    onPresetSelected = { viewModel.setCalibrationPreset(it) },
                     onOpenOverlaySettings = { showSettings = true }
                 )
             }
@@ -374,6 +377,7 @@ private fun IdleScreen(
     onStart: () -> Unit,
     onStop: () -> Unit,
     onModelSelected: (TrackingModel) -> Unit,
+    onPresetSelected: (CalibrationPreset) -> Unit,
     onOpenOverlaySettings: () -> Unit
 ) {
     val isError = uiState.status == TrackingStatus.ERROR
@@ -392,8 +396,13 @@ private fun IdleScreen(
         Text("Graeae Neural Core", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(32.dp))
         StatusCard(message = uiState.logMessage, isError = isError)
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(16.dp))
         TrackingModelSelector(selected = uiState.trackingModel, onSelect = onModelSelected)
+        Spacer(Modifier.height(12.dp))
+        CalibrationPresetSelector(
+            selected = uiState.calibrationPreset,
+            onSelect = onPresetSelected
+        )
         Spacer(Modifier.height(12.dp))
         OutlinedButton(
             onClick = onOpenOverlaySettings,
@@ -402,7 +411,7 @@ private fun IdleScreen(
         ) {
             Text("Overlay settings")
         }
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(16.dp))
         if (isError) {
             FilledTonalButton(
                 onClick = onStart,
@@ -474,10 +483,58 @@ private fun TrackingModelSelector(
 }
 
 @Composable
+private fun CalibrationPresetSelector(
+    selected: CalibrationPreset,
+    onSelect: (CalibrationPreset) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            "Calibration detail",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(6.dp))
+        Box {
+            OutlinedButton(
+                onClick = { expanded = true },
+                modifier = Modifier.fillMaxWidth().height(52.dp)
+            ) {
+                Text("${selected.label} (${selected.pointCount} points)")
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                CalibrationPreset.entries.forEach { preset ->
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text("${preset.label} (${preset.pointCount} points)")
+                                Text(
+                                    preset.summary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelect(preset)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun TrackingScreen(
     uiState: GraeaeUiState,
     overlayState: OverlayRuntimeState,
     overlayModeLabel: String,
+    calibrationPointCount: Int,
     canDrawOverlays: Boolean,
     onStop: () -> Unit,
     onRecalibrate: () -> Unit,
@@ -558,7 +615,7 @@ private fun TrackingScreen(
                 border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
                 modifier = Modifier.fillMaxWidth().height(52.dp)
             ) {
-                Text("Recalibrate (17 points)")
+                Text("Recalibrate ($calibrationPointCount points)")
             }
             Spacer(Modifier.height(8.dp))
             OutlinedButton(
@@ -631,11 +688,13 @@ private fun CalibrationOverlay(
             )
             Spacer(Modifier.height(8.dp))
             val hint = uiState.calibrationHint
+            val preset = uiState.calibrationPreset
+            val pointNumber = (preset.steps.indexOf(step) + 1).coerceAtLeast(1)
             Text(
                 text = when {
                     hint != null -> hint
                     uiState.calibrationError != null -> "Calibration looks off: ${uiState.calibrationError}"
-                    else -> "Point ${uiState.calibrationStep.ordinal + 1} of ${CalibrationStep.DONE.ordinal} — look at the dot and hold your gaze."
+                    else -> "Point $pointNumber of ${preset.pointCount} — look at the dot and hold your gaze."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (uiState.calibrationError != null || hint != null) {

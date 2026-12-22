@@ -6,6 +6,63 @@ import kotlin.math.min
 
 enum class CalibrationZone { AUTO, CENTRE, INNER, EDGE }
 
+/** Regression feature tier allowed for a calibration detail preset. */
+enum class CalibrationTier { IRIS4, IRIS4_POSE, IRIS4_POSE_SQUARES }
+
+/**
+ * User-selectable calibration detail. Presets nest by coverage and drive the
+ * flow copy, target layout and the regression tier allowed:
+ * - Quick (9): centre + 4 corners + 4 edge midpoints; iris4 only.
+ * - Standard (17): Loupe edge-rich layout including long-edge quarters and
+ *   inner 30/70 points; iris4 + pose tier (gated).
+ * - Detailed (25): Standard + remaining edge quarters + 4 inner midpoints;
+ *   iris4 + pose + quadratic square terms (gated).
+ */
+enum class CalibrationPreset(val label: String, val summary: String, val tier: CalibrationTier) {
+    QUICK("Quick", "9 points · fastest, edges+centre", CalibrationTier.IRIS4),
+    STANDARD("Standard", "17 points · edge-rich (default)", CalibrationTier.IRIS4_POSE),
+    DETAILED("Detailed", "25 points · dense + quadratic", CalibrationTier.IRIS4_POSE_SQUARES);
+
+    val steps: List<CalibrationStep>
+        get() = when (this) {
+            QUICK -> listOf(
+                CalibrationStep.CENTRE,
+                CalibrationStep.TOP_LEFT, CalibrationStep.TOP_MID, CalibrationStep.TOP_RIGHT,
+                CalibrationStep.RIGHT_MID,
+                CalibrationStep.BOTTOM_RIGHT, CalibrationStep.BOTTOM_MID, CalibrationStep.BOTTOM_LEFT,
+                CalibrationStep.LEFT_MID
+            )
+            STANDARD -> listOf(
+                CalibrationStep.CENTRE,
+                CalibrationStep.TOP_LEFT, CalibrationStep.TOP_MID, CalibrationStep.TOP_RIGHT,
+                CalibrationStep.RIGHT_UPPER, CalibrationStep.RIGHT_MID, CalibrationStep.RIGHT_LOWER,
+                CalibrationStep.BOTTOM_RIGHT, CalibrationStep.BOTTOM_MID, CalibrationStep.BOTTOM_LEFT,
+                CalibrationStep.LEFT_LOWER, CalibrationStep.LEFT_MID, CalibrationStep.LEFT_UPPER,
+                CalibrationStep.INNER_TOP_LEFT, CalibrationStep.INNER_TOP_RIGHT,
+                CalibrationStep.INNER_BOTTOM_RIGHT, CalibrationStep.INNER_BOTTOM_LEFT
+            )
+            DETAILED -> listOf(
+                CalibrationStep.CENTRE,
+                CalibrationStep.TOP_LEFT, CalibrationStep.TOP_Q1, CalibrationStep.TOP_MID,
+                CalibrationStep.TOP_Q3, CalibrationStep.TOP_RIGHT,
+                CalibrationStep.RIGHT_UPPER, CalibrationStep.RIGHT_MID, CalibrationStep.RIGHT_LOWER,
+                CalibrationStep.BOTTOM_RIGHT, CalibrationStep.BOTTOM_Q3, CalibrationStep.BOTTOM_MID,
+                CalibrationStep.BOTTOM_Q1, CalibrationStep.BOTTOM_LEFT,
+                CalibrationStep.LEFT_LOWER, CalibrationStep.LEFT_MID, CalibrationStep.LEFT_UPPER,
+                CalibrationStep.INNER_TOP_LEFT, CalibrationStep.INNER_MID_TOP,
+                CalibrationStep.INNER_TOP_RIGHT, CalibrationStep.INNER_MID_RIGHT,
+                CalibrationStep.INNER_BOTTOM_RIGHT, CalibrationStep.INNER_MID_BOTTOM,
+                CalibrationStep.INNER_BOTTOM_LEFT, CalibrationStep.INNER_MID_LEFT
+            )
+        }
+
+    val pointCount: Int get() = steps.size
+
+    companion object {
+        val DEFAULT = STANDARD
+    }
+}
+
 /** Screen geometry for the edge-rich 17-point calibration layout. */
 data class CalibrationGeometry(
     val widthPx: Float,
@@ -66,10 +123,18 @@ object CalibrationLayout {
             CalibrationStep.LEFT_LOWER -> if (portrait) ix to (0.75f * h) else (0.25f * w) to (h - iy)
             CalibrationStep.LEFT_MID -> ix to (0.5f * h)
             CalibrationStep.LEFT_UPPER -> if (portrait) ix to (0.25f * h) else (0.25f * w) to iy
+            CalibrationStep.TOP_Q1 -> if (portrait) (0.25f * w) to iy else ix to (0.25f * h)
+            CalibrationStep.TOP_Q3 -> if (portrait) (0.75f * w) to iy else ix to (0.75f * h)
+            CalibrationStep.BOTTOM_Q1 -> if (portrait) (0.25f * w) to (h - iy) else (w - ix) to (0.25f * h)
+            CalibrationStep.BOTTOM_Q3 -> if (portrait) (0.75f * w) to (h - iy) else (w - ix) to (0.75f * h)
             CalibrationStep.INNER_TOP_LEFT -> 0.30f * w to 0.30f * h
             CalibrationStep.INNER_TOP_RIGHT -> 0.70f * w to 0.30f * h
             CalibrationStep.INNER_BOTTOM_RIGHT -> 0.70f * w to 0.70f * h
             CalibrationStep.INNER_BOTTOM_LEFT -> 0.30f * w to 0.70f * h
+            CalibrationStep.INNER_MID_TOP -> 0.50f * w to 0.30f * h
+            CalibrationStep.INNER_MID_BOTTOM -> 0.50f * w to 0.70f * h
+            CalibrationStep.INNER_MID_LEFT -> 0.30f * w to 0.50f * h
+            CalibrationStep.INNER_MID_RIGHT -> 0.70f * w to 0.50f * h
             CalibrationStep.DONE -> null
         }
     }
@@ -79,7 +144,11 @@ object CalibrationLayout {
         CalibrationStep.INNER_TOP_LEFT,
         CalibrationStep.INNER_TOP_RIGHT,
         CalibrationStep.INNER_BOTTOM_RIGHT,
-        CalibrationStep.INNER_BOTTOM_LEFT -> CalibrationZone.INNER
+        CalibrationStep.INNER_BOTTOM_LEFT,
+        CalibrationStep.INNER_MID_TOP,
+        CalibrationStep.INNER_MID_BOTTOM,
+        CalibrationStep.INNER_MID_LEFT,
+        CalibrationStep.INNER_MID_RIGHT -> CalibrationZone.INNER
         CalibrationStep.DONE -> CalibrationZone.AUTO
         else -> CalibrationZone.EDGE
     }

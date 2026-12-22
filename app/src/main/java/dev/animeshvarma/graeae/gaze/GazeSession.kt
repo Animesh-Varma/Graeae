@@ -38,9 +38,10 @@ class GazeSession(
     edgeInsetX: Float = -1f,
     edgeInsetY: Float = -1f,
     cornerOffsetPx: Float = -1f,
+    calibrationPreset: CalibrationPreset = CalibrationPreset.DEFAULT,
     private val discardPerPoint: Int = 8,
     private val capturePerPoint: Int = 30,
-    private val maxCaptureSpread: Float = 0.015f,
+    private val maxCaptureSpread: Float = 0.02f,
     private val holdMs: Long = 300L,
     private val staleMs: Long = 500L,
     private val eyesClosedHoldMs: Long = 500L
@@ -53,6 +54,7 @@ class GazeSession(
     private var geometry: CalibrationGeometry = resolveGeometry(
         screenWidthPx, screenHeightPx, edgeInsetX, edgeInsetY, cornerOffsetPx
     )
+    private var calibrationPreset: CalibrationPreset = calibrationPreset
 
     private var filter = OneEuroFilter(minDimPx = minOf(screenWidthPx, screenHeightPx))
     private val calibrationPoints = mutableListOf<CalibrationPoint>()
@@ -118,6 +120,25 @@ class GazeSession(
         return wasActive
     }
 
+    /** Changes the calibration detail preset, resetting any in-progress session. */
+    fun setCalibrationPreset(preset: CalibrationPreset): GazeState {
+        if (preset == calibrationPreset) return state
+        calibrationPreset = preset
+        clearCalibration()
+        filter.reset()
+        resetReacquisition()
+        resetPointCounters()
+        holdHintActive = false
+        lastValidMs = 0L
+        lastCalibrationValidMs = -1L
+        state = GazeState(
+            status = TrackingStatus.IDLE,
+            calibrationStep = preset.steps.first(),
+            message = "${preset.label} calibration (${preset.pointCount} points) selected — ready to calibrate."
+        )
+        return state
+    }
+
     /** Begins a session: the camera is starting, nothing is asked of the user yet. */
     fun start(): GazeState {
         clearCalibration()
@@ -129,7 +150,7 @@ class GazeSession(
         lastCalibrationValidMs = -1L
         state = GazeState(
             status = TrackingStatus.INITIALIZING,
-            calibrationStep = CalibrationStep.FIRST,
+            calibrationStep = calibrationPreset.steps.first(),
             progress = 0f,
             message = "Starting camera…"
         )
@@ -141,7 +162,7 @@ class GazeSession(
         if (state.status != TrackingStatus.INITIALIZING) return state
         state = state.copy(
             status = TrackingStatus.CALIBRATING,
-            calibrationStep = CalibrationStep.FIRST,
+            calibrationStep = calibrationPreset.steps.first(),
             progress = 0f,
             message = CALIBRATION_MESSAGE
         )
@@ -171,7 +192,7 @@ class GazeSession(
         lastCalibrationValidMs = -1L
         state = GazeState(
             status = TrackingStatus.CALIBRATING,
-            calibrationStep = CalibrationStep.FIRST,
+            calibrationStep = calibrationPreset.steps.first(),
             progress = 0f,
             message = CALIBRATION_MESSAGE
         )
@@ -193,7 +214,7 @@ class GazeSession(
         lastCalibrationValidMs = -1L
         state = GazeState(
             status = TrackingStatus.CALIBRATING,
-            calibrationStep = CalibrationStep.FIRST,
+            calibrationStep = calibrationPreset.steps.first(),
             progress = 0f,
             message = RECALIBRATE_MESSAGE
         )
@@ -274,7 +295,7 @@ class GazeSession(
         candidate.add(CalibrationPoint(sample, tapX, tapY, weight = 1f, zone = CalibrationZone.AUTO))
         while (candidate.size > MAX_ANCHORS) candidate.removeAt(0)
         val all = calibrationPoints + candidate
-        return when (val result = GazeCalibrator.solve(all, screenWidthPx, screenHeightPx)) {
+        return when (val result = GazeCalibrator.solve(all, screenWidthPx, screenHeightPx, calibrationPreset.tier)) {
             is CalibrationResult.Success -> {
                 val newCal = result.calibration
                 val edgeLimit = GazeCalibrator.EDGE_LOO_LIMIT_FRACTION * minDim().toDouble()
@@ -479,7 +500,7 @@ class GazeSession(
     }
 
     private fun finishCalibration(nowMs: Long): GazeState {
-        val result = GazeCalibrator.solve(calibrationPoints, screenWidthPx, screenHeightPx)
+        val result = GazeCalibrator.solve(calibrationPoints, screenWidthPx, screenHeightPx, calibrationPreset.tier)
         val pointsLog = calibrationPoints.joinToString(prefix = "[", postfix = "]") {
             String.format(Locale.US, "(gx=%.4f,gy=%.4f->x=%.0f,y=%.0f)", it.gx, it.gy, it.screenX, it.screenY)
         }
@@ -512,7 +533,7 @@ class GazeSession(
                 )
                 state = GazeState(
                     status = TrackingStatus.CALIBRATING,
-                    calibrationStep = CalibrationStep.FIRST,
+                    calibrationStep = calibrationPreset.steps.first(),
                     progress = 0f,
                     message = "Calibration looks off: ${result.reason}. Tap Retry calibration.",
                     calibrationError = result.reason
@@ -974,7 +995,9 @@ class GazeSession(
         CalibrationLayout.target(step, geometry)
 
     private fun nextStep(step: CalibrationStep): CalibrationStep {
-        if (step == CalibrationStep.DONE) return CalibrationStep.DONE
-        return CalibrationStep.entries.getOrElse(step.ordinal + 1) { CalibrationStep.DONE }
+        val steps = calibrationPreset.steps
+        val idx = steps.indexOf(step)
+        if (idx < 0 || idx + 1 >= steps.size) return CalibrationStep.DONE
+        return steps[idx + 1]
     }
 }

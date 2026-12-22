@@ -14,7 +14,8 @@ class GazeSessionTest {
     private val width = 1080f
     private val height = 2400f
 
-    private fun newSession() = GazeSession(screenWidthPx = width, screenHeightPx = height)
+    private fun newSession(preset: CalibrationPreset = CalibrationPreset.STANDARD) =
+        GazeSession(screenWidthPx = width, screenHeightPx = height, calibrationPreset = preset)
 
     private fun featureForScreen(x: Float, y: Float): Pair<Float, Float> =
         ((1404f - x) / 1728f) to ((y + 1200f) / 4800f)
@@ -34,10 +35,13 @@ class GazeSessionTest {
         session.start()
         session.onCameraReady()
         var t = startMs
-        for (step in CalibrationStep.GRID_STEPS) {
-            assertEquals(step, session.state.calibrationStep)
+        var steps = 0
+        while (session.state.calibrationStep != CalibrationStep.DONE) {
+            val step = session.state.calibrationStep
             val (tx, ty) = session.targetFor(step)!!
             t = feedPoint(session, tx, ty, t)
+            steps++
+            check(steps <= 40) { "calibration did not finish" }
         }
         assertEquals(CalibrationStep.DONE, session.state.calibrationStep)
         return t
@@ -145,7 +149,7 @@ class GazeSessionTest {
         session.onCameraReady()
         var t = 0L
         // Identical features at every target: no eye movement.
-        repeat(CalibrationStep.GRID_STEPS.size) {
+        repeat(CalibrationPreset.STANDARD.pointCount) {
             repeat(38) {
                 session.onSample(GazeSample(0.5f, 0.5f), t)
                 t += 33
@@ -185,7 +189,7 @@ class GazeSessionTest {
         session.start()
         session.onCameraReady()
         var t = 0L
-        for (step in CalibrationStep.GRID_STEPS) {
+        for (step in CalibrationPreset.STANDARD.steps) {
             val (tx, ty) = session.targetFor(step)!!
             val (baseGx, gy) = featureForScreen(tx, ty)
             val gx = 1f - baseGx
@@ -566,47 +570,89 @@ class GazeSessionTest {
     }
 
     @Test
-    fun `calibration layout is 17 edge-rich points inside the safe inset`() {
+    fun `calibration presets expose 9 17 and 25 point layouts and start at centre`() {
+        assertEquals(9, CalibrationPreset.QUICK.pointCount)
+        assertEquals(17, CalibrationPreset.STANDARD.pointCount)
+        assertEquals(25, CalibrationPreset.DETAILED.pointCount)
+        assertEquals(CalibrationStep.CENTRE, CalibrationPreset.QUICK.steps.first())
+        assertEquals(CalibrationStep.CENTRE, CalibrationPreset.STANDARD.steps.first())
+        assertEquals(CalibrationStep.CENTRE, CalibrationPreset.DETAILED.steps.first())
+        assertEquals(CalibrationPreset.QUICK.pointCount, CalibrationPreset.QUICK.steps.distinct().size)
+        assertEquals(CalibrationPreset.STANDARD.pointCount, CalibrationPreset.STANDARD.steps.distinct().size)
+        assertEquals(CalibrationPreset.DETAILED.pointCount, CalibrationPreset.DETAILED.steps.distinct().size)
+        assertEquals(CalibrationTier.IRIS4, CalibrationPreset.QUICK.tier)
+        assertEquals(CalibrationTier.IRIS4_POSE, CalibrationPreset.STANDARD.tier)
+        assertEquals(CalibrationTier.IRIS4_POSE_SQUARES, CalibrationPreset.DETAILED.tier)
+
         val session = GazeSession(
             screenWidthPx = width, screenHeightPx = height,
             edgeInsetX = 44f, edgeInsetY = 60f, cornerOffsetPx = 16f
         )
-        assertEquals(17, CalibrationStep.GRID_STEPS.size)
-        // Centre first, corners just inside the inset + bezel offset, edge
-        // midpoints on the edge inset, inner points at 30/70%.
-        val centre = session.targetFor(CalibrationStep.FIRST)!!
+        // Standard layout coordinates.
+        val centre = session.targetFor(CalibrationStep.CENTRE)!!
         assertEquals(540f, centre.first, 0.01f)
         assertEquals(1200f, centre.second, 0.01f)
         val tl = session.targetFor(CalibrationStep.TOP_LEFT)!!
         assertEquals(60f, tl.first, 0.01f)
         assertEquals(76f, tl.second, 0.01f)
-        val tr = session.targetFor(CalibrationStep.TOP_RIGHT)!!
-        assertEquals(width - 60f, tr.first, 0.01f)
-        assertEquals(76f, tr.second, 0.01f)
         val rm = session.targetFor(CalibrationStep.RIGHT_MID)!!
         assertEquals(width - 44f, rm.first, 0.01f)
         assertEquals(1200f, rm.second, 0.01f)
-        val ru = session.targetFor(CalibrationStep.RIGHT_UPPER)!!
-        assertEquals(width - 44f, ru.first, 0.01f)
-        assertEquals(600f, ru.second, 0.01f)
         val inner = session.targetFor(CalibrationStep.INNER_TOP_LEFT)!!
         assertEquals(0.30f * width, inner.first, 0.01f)
         assertEquals(0.30f * height, inner.second, 0.01f)
+        // Detailed extra points.
+        val topQ1 = session.targetFor(CalibrationStep.TOP_Q1)!!
+        assertEquals(0.25f * width, topQ1.first, 0.01f)
+        assertEquals(60f, topQ1.second, 0.01f)
+        val midTop = session.targetFor(CalibrationStep.INNER_MID_TOP)!!
+        assertEquals(0.50f * width, midTop.first, 0.01f)
+        assertEquals(0.30f * height, midTop.second, 0.01f)
         assertNull(session.targetFor(CalibrationStep.DONE))
-        // All targets sit inside the safe inset band: corners/edge midpoints
-        // are at least the inset from every edge.
         for (step in CalibrationStep.GRID_STEPS) {
             val (x, y) = session.targetFor(step)!!
             assertTrue("$step x=$x out of bounds", x >= 44f - 0.01f && x <= width - 44f + 0.01f)
             assertTrue("$step y=$y out of bounds", y >= 60f - 0.01f && y <= height - 60f + 0.01f)
         }
-        // Zones and weights follow Loupe's centre / inner / edge weighting.
+        // Zones and weights.
         assertEquals(CalibrationZone.CENTRE, CalibrationLayout.zone(CalibrationStep.CENTRE))
         assertEquals(CalibrationZone.INNER, CalibrationLayout.zone(CalibrationStep.INNER_TOP_LEFT))
-        assertEquals(CalibrationZone.EDGE, CalibrationLayout.zone(CalibrationStep.TOP_MID))
+        assertEquals(CalibrationZone.INNER, CalibrationLayout.zone(CalibrationStep.INNER_MID_TOP))
+        assertEquals(CalibrationZone.EDGE, CalibrationLayout.zone(CalibrationStep.TOP_Q1))
         assertEquals(1.5f, CalibrationLayout.weight(CalibrationStep.CENTRE), 0.001f)
         assertEquals(1.25f, CalibrationLayout.weight(CalibrationStep.INNER_TOP_RIGHT), 0.001f)
         assertEquals(1.0f, CalibrationLayout.weight(CalibrationStep.BOTTOM_MID), 0.001f)
+    }
+
+    @Test
+    fun `each calibration preset completes and reaches tracking`() {
+        for (preset in CalibrationPreset.entries) {
+            val session = newSession(preset)
+            session.start()
+            session.onCameraReady()
+            assertEquals(preset.steps.first(), session.state.calibrationStep)
+            var t = calibrate(session)
+            assertEquals(TrackingStatus.TRACKING, session.state.status)
+            val (gx, gy) = featureForScreen(540f, 1200f)
+            val state = session.onSample(GazeSample(gx, gy), t)
+            assertEquals(TrackingStatus.TRACKING, state.status)
+            assertTrue("$preset pointer=${state.pointerX},${state.pointerY}",
+                hypot(state.pointerX!! - 540f, state.pointerY!! - 1200f) < 90f)
+        }
+    }
+
+    @Test
+    fun `changing calibration preset resets session and updates copy`() {
+        val session = newSession(CalibrationPreset.STANDARD)
+        calibrate(session)
+        assertEquals(TrackingStatus.TRACKING, session.state.status)
+        val changed = session.setCalibrationPreset(CalibrationPreset.QUICK)
+        assertEquals(TrackingStatus.IDLE, changed.status)
+        assertEquals(CalibrationStep.CENTRE, changed.calibrationStep)
+        assertTrue(changed.message.contains("Quick calibration (9 points)"))
+        // Selecting the same preset is a no-op.
+        val same = session.setCalibrationPreset(CalibrationPreset.QUICK)
+        assertEquals(changed, same)
     }
 
     @Test

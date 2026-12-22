@@ -27,6 +27,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import dev.animeshvarma.graeae.R
+import dev.animeshvarma.graeae.gaze.CalibrationPreset
 import dev.animeshvarma.graeae.gaze.GazeSession
 import dev.animeshvarma.graeae.gaze.GazeState
 import dev.animeshvarma.graeae.ml.GazeTrackerEngine
@@ -217,6 +218,10 @@ class GazeOverlayService : Service(), BlurCapture.Listener {
         }
         displayListener = listener
         runCatching { dm.registerDisplayListener(listener, null) }
+    }
+
+    fun setCalibrationPreset(preset: CalibrationPreset) {
+        publish(session.setCalibrationPreset(preset))
     }
 
     fun retryCalibration() {
