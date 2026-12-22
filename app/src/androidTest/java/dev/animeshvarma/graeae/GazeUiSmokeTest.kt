@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.rule.GrantPermissionRule
 import org.junit.Rule
@@ -31,6 +32,18 @@ class GazeUiSmokeTest {
     @Test
     fun idleShowsStartControl() {
         compose.onNodeWithText("Graeae Neural Core").assertIsDisplayed()
+        compose.onNodeWithText("Initiate Neural Calibration").assertIsDisplayed()
+    }
+
+    @Test
+    fun overlaySettingsScreenRendersControlsAndReturns() {
+        compose.onNodeWithText("Overlay settings").performClick()
+        compose.onNodeWithText("Hole size").assertIsDisplayed()
+        compose.onNodeWithText("Show").assertIsDisplayed()
+        compose.onNodeWithText("Dim").assertIsDisplayed()
+        compose.onNodeWithText("Show circle / pointer ring").assertIsDisplayed()
+        compose.onNodeWithText("Let touches through").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Back").performScrollTo().performClick()
         compose.onNodeWithText("Initiate Neural Calibration").assertIsDisplayed()
     }
 

@@ -14,6 +14,10 @@ as verified here.
 - There is **no accuracy claim**. A 9-dot sweep on a physical device (Pixel 9 / Realme 7), reporting
   error in pixels and as a percentage of `min(W, H)` at two distances and with/without glasses, is
   still required.
+- Overlay Show/Dim drawing, overlay permission gating and window recipe are tested in JVM tests +
+  Android 13/17 emulator instrumented tests; real-app touch behaviour, rotation, system-UI
+  overlays, Battery/thermal and Blur capture with a real MediaProjection consent are unverified
+  on hardware (see "System overlay modes" below).
 - The emulator instrumentation test covers camera open, the calibration overlay and the camera-error
   state only; a successful calibration is proven by JVM tests with synthetic iris data, not on a
   device.
@@ -82,6 +86,51 @@ as verified here.
   short horizon/distance cap. A separate explicit outlier-gate counter is not implemented beyond
   median-of-3 plus resume/snap thresholds.
 
+## System overlay modes
+
+- **Blur mode is capture-based and approximate.** It is the only way to blur other apps while
+  keeping the area you look at sharp. It needs a MediaProjection consent every session, a
+  `mediaProjection` foreground service, and Android 14+ single-app capture. Expect ~2-5 frames of
+  extra motion lag, and the hole shows a captured frame, not live pixels.
+- **Protected content is black.** Windows marked `FLAG_SECURE` (banking, password, DRM video) are
+  excluded from screen capture. Blur falls back to Show/Dim with a message.
+- **Whole-screen capture includes this overlay** (Android <14, or if user picks "Entire screen"):
+  the blurred layer feeds back into the next frame (over-darkening/ghosting). Use single-app
+  capture in the system dialog. Not available below Android 14 with a hole.
+- **Blur needs Android 12+ rendering, recommended Android 14+; below that Blur is disabled.**
+- **Show/Lighten cannot hide system-drawn UI**: status bar icons, navigation bar, keyboard (IME),
+  notification shade, lock screen and system dialogs are drawn above the overlay. An app can
+  also hide our overlay (`setHideOverlayWindows`) on password/banking screens.
+- **No tap-through the hole.** Android 12+ `DisplayPolicy` automatically clamps
+  `TYPE_APPLICATION_OVERLAY` windows carrying `FLAG_NOT_TOUCHABLE` and alpha > 0.8 to alpha 0.8
+  (official compat behaviour), which would make the default "privacy shield" 20 % transparent
+  and let touches through. This build therefore omits `FLAG_NOT_TOUCHABLE` when
+  `touchPassThrough = false`: the default opaque overlay consumes touches and is truly opaque
+  black (outside the hole). The optional `touchPassThrough` switch re-adds `FLAG_NOT_TOUCHABLE`
+  and sets window alpha ≤ `InputManager.getMaximumObscuringOpacityForTouch()` (0.8): touches pass
+  through, but the outside is only dim (not a shield). A small always-touchable handle window is
+  not implemented; notification/app toggle stops the shield.
+- **Screen lock stops capture** (system auto-stop). Each session needs fresh consent; no
+  background auto-restart (Android 15 SYSTEM_ALERT_WINDOW/visible-overlay rule, Android 12+
+  background FGS restrictions). `ACTION_SCREEN_OFF` stops tracking/overlay; restart from the app.
+- **Battery**: camera + MediaPipe + overlay (+ capture) is heavy; analysis is throttled by the
+  16 ms ticker/overlay invalidation only while moving; Blur capture is throttled to ~30 fps.
+  Long sessions may warm the phone; numbers not yet measured on device.
+- **Screenshots/recordings include the overlay** by default (FLAG_SECURE would blank them and
+  break capture).
+- **OEM permission screens** (Realme/ColorOS etc.) may need an extra "display over other apps"
+  / background switch; the app shows instructions when `canDrawOverlays` stays false.
+- **Accuracy**: pointer/hole position quality is that of the gaze tracker (edge calibration,
+  drift, coasting); the overlay does not improve it. Eye-track limitation: it is the area you
+  look at, not a verified secret zone.
+- **Overlay rotation/capture resize**: the service listens for display changes and capture
+  resize callbacks, but gaze calibration coordinates are content-area/portrait-based; rotation
+  behaviour and selected-app capture alignment are unverified on hardware.
+- **MediaProjection Blur path is unverified in this build**: consent dialog, single-app capture,
+  capture frames, fallback on cancel/stop/protected content, and FGS mediaProjection type have
+  not been exercised on a real device; Show/Dim rendering and the window recipe were
+  verified on Android 13/17 emulators (and Pixel 9 if connected).
+
 ## Coordinates and orientation
 
 - Pointer and calibration coordinates are pixels of the Scaffold content area (system-bar insets
@@ -94,11 +143,11 @@ as verified here.
 
 - MediaPipe `tasks-core` depends on `datatransport` (its stats logger is created unconditionally)
   and declares `INTERNET` and `ACCESS_NETWORK_STATE`; LiteRT's NPU manager declares foreground
-  service, wake lock and boot permissions. All are stripped from the merged manifest with
-  `tools:node="remove"`; `aapt2 dump permissions` shows `CAMERA` only (plus AndroidX's
-  dynamic-receiver permission). The app only uses GPU/CPU LiteRT compilation. The decision between
-  keeping the dependency with stripped permissions and blocking it at the module level is still
-  open. MediaPipe's stats logger may print harmless `TransportRuntime ... ACCESS_NETWORK_STATE`
+  service (data sync), wake lock and boot permissions. Those network/data-sync/wake-lock/boot
+  permissions are stripped from the merged manifest with `tools:node="remove"`; the app's own
+  service declares only camera / mediaProjection / specialUse FGS types plus
+  `SYSTEM_ALERT_WINDOW` and `POST_NOTIFICATIONS`. The app only uses GPU/CPU LiteRT compilation.
+  MediaPipe's stats logger may print harmless `TransportRuntime ... ACCESS_NETWORK_STATE`
   warnings when connectivity changes; the permission is stripped and no upload is possible.
 
 ## Heavy model (L2CS) liability
@@ -118,4 +167,7 @@ as verified here.
 
 ## Not in this build
 
-- No privacy mask / selective-unblur feature yet; the pointer is the whole PoC.
+- No draggable always-touchable handle window (`showHandle` is stored but not implemented); use
+  the notification action or the app to stop an opaque overlay.
+- No `FLAG_BLUR_BEHIND` whole-screen blur cosmetic (selective blur uses the capture path).
+- No persistent/background auto-restart of overlay or projection after screen lock/process death.

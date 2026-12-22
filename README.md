@@ -64,14 +64,31 @@ network permission and no cloud component.
    loss the pointer hides until 5 stable samples agree within 12% of the screen. A **Recalibrate
    (17 points)** button reruns calibration in place.
 
+6. **System overlay modes** — a foreground `GazeOverlayService` (camera + specialUse FGS
+   types; + mediaProjection while Blur capture is active) owns tracking and a full-screen
+   `TYPE_APPLICATION_OVERLAY` window, hidden while Graeae's own UI is resumed and shown over
+   other apps. **Show** (default): exact opaque scrim with a feathered transparent circular hole at
+   the gaze point. **Dim**: translucent scrim with a `touchPassThrough` option (window alpha
+   ≤ 0.8 so taps reach the app below; screen no longer hidden). **Blur (experimental, Android
+   14+)**: MediaProjection single-app capture, app-side blurred backdrop and the same frame
+   unblurred inside the feathered hole (`blurFallback` Show/Dim on cancellation, stop, error or
+   protected content). The service adapts to display changes, pauses on screen off, and exposes
+   overlay settings (hole size, softness, darkness, scrim/pointer colours, pointer ring,
+   crosshair, blur radius/fallback, smoothing 0.20–1.20 Hz, brief prediction toggle, nudge
+   offsets, touch pass-through, keep-screen-on). Because Android 12+ clamps
+   `FLAG_NOT_TOUCHABLE` overlays with alpha > 0.8 down to 0.8, the default privacy shield omits
+   `FLAG_NOT_TOUCHABLE` (fully opaque, consumes touches);
+
 ## Project layout
 
 ```
 app/src/main/java/dev/animeshvarma/graeae/
-  gaze/   pure Kotlin: IrisFeatures, BlendshapeFeatures, GazeCalibration, OneEuroFilter, GazeSession
-  ml/     GazeTrackerEngine (CameraX + MediaPipe + iris features), ErrorReporter
-  model/  UI state and enums
-  ui/     Compose screens and the pointer
+  gaze/    pure Kotlin: IrisFeatures, BlendshapeFeatures, GazeCalibration, CalibrationLayout, OneEuroFilter, GazeSession
+  ml/      GazeTrackerEngine (CameraX + MediaPipe + iris features), ErrorReporter, L2csGazeEstimator
+  overlay/ GazeOverlayService (FGS), OverlayWindowController, GazeOverlayView, BlurCapture,
+           OverlaySettings/Store
+  model/   UI state and enums
+  ui/      Compose screens (Home, Overlay settings) and the pointer
   GraeaeViewModel.kt
 ```
 
@@ -113,26 +130,37 @@ device it enters the calibration overlay, otherwise it checks the visible camera
    posture or eye geometry changes, tap anywhere you are actually looking to add a drift anchor
    (the map refits online); **Recalibrate (17 points)** reruns the full calibration if needed.
    **Terminate Tracking** or **Cancel** stops the camera.
+5. **Overlay modes**: open **Overlay settings** (from the idle or tracking screen) to pick
+   Show/Dim/Blur, adjust hole size, edge softness, darkness, pointer/crosshair, blur radius and
+   fallback, smoothing, prediction, offsets, touch pass-through and keep-screen-on. Grant
+   "Display over other apps" via the settings card (or system Settings). Tap **Start overlay over
+   other apps** from the tracking screen; for Blur (Android 14+) accept the system screen-capture
+   dialog and pick a single app. Press Home/switch apps: the overlay appears over the other app
+   and is hidden while Graeae's UI is in front. Stop it with **Stop overlay** (or the notification
+   action). Requires `POST_NOTIFICATIONS` for the foreground notification (denial only hides the
+   notification; Android shows the FGS in Task Manager).
 
 ## Privacy
 
-- `AndroidManifest.xml` declares only `CAMERA`. `INTERNET`, `ACCESS_NETWORK_STATE` (MediaPipe
-  `datatransport`), and `FOREGROUND_SERVICE`/`FOREGROUND_SERVICE_DATA_SYNC`/`WAKE_LOCK`/
-  `RECEIVE_BOOT_COMPLETED` (LiteRT's unused NPU manager) are stripped in the manifest with
-  `tools:node="remove"`; `aapt2 dump permissions` on the APK shows `CAMERA` only (plus AndroidX's
-  dynamic-receiver non-exported signature permission).
+- `AndroidManifest.xml` declares `CAMERA`, `SYSTEM_ALERT_WINDOW` (overlay special access),
+  `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_CAMERA` / `FOREGROUND_SERVICE_MEDIA_PROJECTION` /
+  `FOREGROUND_SERVICE_SPECIAL_USE`, and `POST_NOTIFICATIONS`. `INTERNET`,
+  `ACCESS_NETWORK_STATE` (MediaPipe `datatransport`) and LiteRT's unused
+  `FOREGROUND_SERVICE_DATA_SYNC`/`WAKE_LOCK`/`RECEIVE_BOOT_COMPLETED` are stripped in the manifest
+  with `tools:node="remove"`; the app still has **no network permission and no cloud
+  component**. MediaPipe statistics warnings are harmless; no upload is possible.
 - The face/iris model (`app/src/main/assets/face_landmarker.task`) and the optional heavy gaze model
   (`app/src/main/assets/l2cs_gaze_fp16.tflite`, LiteRT build of L2CS-Net by Ahmednull, MIT) are
   bundled; nothing is downloaded.
-- MediaPipe's `tasks-core` depends on Google's `datatransport` library and declares
-  `INTERNET`/`ACCESS_NETWORK_STATE`; both permissions are stripped in the manifest with
-  `tools:node="remove"`, so the app cannot use the network. See [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
+- Overlay Blur capture uses MediaProjection only when the user grants screen capture; frames stay
+  in memory (no files, recording, logs of pixels, or network upload).
 
 ## Known issues
 
 See [KNOWN-ISSUES.md](KNOWN-ISSUES.md). In short: there is no hardware accuracy claim, no head-pose
-gate yet, calibration is slow and restarts on failure, and the long-term privacy-mask feature is
-not built.
+gate yet, calibration is slow and restarts on failure, Show/Lighten cannot hide system UI,
+selective blur is capture-based/experimental with latency and FLAG_SECURE black-out, and the
+default overlay blocks touches to apps underneath (touch pass-through is dim-only).
 
 ## License
 

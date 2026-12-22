@@ -1,10 +1,13 @@
 package dev.animeshvarma.graeae.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,7 +29,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.PlayArrow
@@ -60,6 +65,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -72,15 +78,21 @@ import androidx.lifecycle.LifecycleEventObserver
 import dev.animeshvarma.graeae.GraeaeViewModel
 import dev.animeshvarma.graeae.gaze.CalibrationGeometry
 import dev.animeshvarma.graeae.gaze.CalibrationLayout
-import dev.animeshvarma.graeae.ml.GazeTrackerEngine
 import dev.animeshvarma.graeae.model.CalibrationStep
 import dev.animeshvarma.graeae.model.GraeaeUiState
 import dev.animeshvarma.graeae.model.TrackingModel
 import dev.animeshvarma.graeae.model.TrackingStatus
+import dev.animeshvarma.graeae.overlay.OverlayMode
+import dev.animeshvarma.graeae.overlay.OverlayRuntimeState
 import dev.animeshvarma.graeae.ui.components.GazePointer
 
 private fun hasCameraPermission(context: Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+private fun hasNotificationPermission(context: Context): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+        PackageManager.PERMISSION_GRANTED
 
 @Composable
 fun HomeScreen(
@@ -91,10 +103,17 @@ fun HomeScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val calibrationProgress by viewModel.calibrationProgress.collectAsState()
-    val engine = remember { GazeTrackerEngine(context) }
+    val overlaySettings by viewModel.overlaySettings.collectAsState()
+    val overlayState by viewModel.overlayState.collectAsState()
 
     var hasPermission by remember { mutableStateOf(hasCameraPermission(context)) }
+    var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var canPostNotifications by remember { mutableStateOf(hasNotificationPermission(context)) }
     var permissionDenied by rememberSaveable { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var contentOriginX by remember { mutableStateOf(0f) }
+    var contentOriginY by remember { mutableStateOf(0f) }
+    var afterNotificationPermission by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -102,41 +121,55 @@ fun HomeScreen(
         hasPermission = granted
         permissionDenied = !granted
     }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        canPostNotifications = granted
+        val action = afterNotificationPermission
+        afterNotificationPermission = null
+        action?.invoke()
+    }
+    val mediaProjectionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            viewModel.startBlurOverlay(result.resultCode, result.data)
+        }
+    }
+    val beginOverlayStart: () -> Unit = {
+        val doStart: () -> Unit = {
+            if (overlaySettings.mode == OverlayMode.BLUR &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+            ) {
+                val mpm = context.getSystemService(MediaProjectionManager::class.java)
+                runCatching { mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent()) }
+            } else {
+                viewModel.setOverlayEnabled(true)
+            }
+            Unit
+        }
+        if (!canPostNotifications) {
+            afterNotificationPermission = doStart
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            doStart()
+        }
+    }
 
-    // Re-check on return from system settings.
+    // Re-check on return from system settings (camera + overlay permission).
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 val granted = hasCameraPermission(context)
                 hasPermission = granted
                 if (granted) permissionDenied = false
+                hasOverlayPermission = Settings.canDrawOverlays(context)
+                canPostNotifications = hasNotificationPermission(context)
+                viewModel.refreshOverlayState()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    val wantsCamera = uiState.status == TrackingStatus.INITIALIZING ||
-        uiState.status == TrackingStatus.CALIBRATING ||
-        uiState.status == TrackingStatus.TRACKING ||
-        uiState.status == TrackingStatus.FACE_LOST
-
-    LaunchedEffect(wantsCamera, hasPermission, uiState.trackingModel) {
-        if (wantsCamera && hasPermission) {
-            engine.start(
-                lifecycleOwner = lifecycleOwner,
-                trackingModel = uiState.trackingModel,
-                onSample = { sample -> viewModel.onGazeSample(sample) },
-                onReady = { viewModel.onCameraReady() },
-                onError = { message -> viewModel.onEngineError(message) }
-            )
-        } else {
-            engine.stop()
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose { engine.stop() }
     }
 
     if (!hasPermission) {
@@ -149,7 +182,19 @@ fun HomeScreen(
         return
     }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coordinates ->
+                val pos = coordinates.localToWindow(Offset.Zero)
+                if (kotlin.math.abs(pos.x - contentOriginX) > 0.5f ||
+                    kotlin.math.abs(pos.y - contentOriginY) > 0.5f
+                ) {
+                    contentOriginX = pos.x
+                    contentOriginY = pos.y
+                }
+            }
+    ) {
         val density = LocalDensity.current
         val widthPx = with(density) { maxWidth.toPx() }
         val heightPx = with(density) { maxHeight.toPx() }
@@ -167,42 +212,77 @@ fun HomeScreen(
             CalibrationGeometry(widthPx, heightPx, edgeInsetX, edgeInsetY, cornerOffsetPx)
         }
 
-        LaunchedEffect(widthPx, heightPx, edgeInsetX, edgeInsetY, cornerOffsetPx) {
-            viewModel.setScreenDimensions(widthPx, heightPx, edgeInsetX, edgeInsetY, cornerOffsetPx)
+        LaunchedEffect(widthPx, heightPx, edgeInsetX, edgeInsetY, cornerOffsetPx, contentOriginX, contentOriginY) {
+            viewModel.setScreenDimensions(
+                widthPx, heightPx, edgeInsetX, edgeInsetY, cornerOffsetPx,
+                contentOriginX, contentOriginY
+            )
         }
 
-        when (uiState.status) {
-            TrackingStatus.INITIALIZING -> InitializingScreen(
-                message = uiState.logMessage,
-                onCancel = { viewModel.stopTracking() }
+        if (showSettings) {
+            OverlaySettingsScreen(
+                settings = overlaySettings,
+                overlayState = overlayState,
+                canDrawOverlays = hasOverlayPermission,
+                canPostNotifications = canPostNotifications,
+                screenMinDp = minOf(maxWidth.value, maxHeight.value),
+                onSettingsChange = { viewModel.updateOverlaySettings(it) },
+                onRequestOverlayPermission = { openOverlayPermissionSettings(context) },
+                onRequestNotificationPermission = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                },
+                onBack = { showSettings = false }
             )
+        } else {
+            when (uiState.status) {
+                TrackingStatus.INITIALIZING -> InitializingScreen(
+                    message = uiState.logMessage,
+                    onCancel = { viewModel.stopTracking() }
+                )
 
-            TrackingStatus.CALIBRATING -> CalibrationOverlay(
-                uiState = uiState,
-                geometry = calibrationGeometry,
-                progress = calibrationProgress,
-                onRetry = { viewModel.retryCalibration() },
-                onCancel = { viewModel.stopTracking() }
-            )
+                TrackingStatus.CALIBRATING -> CalibrationOverlay(
+                    uiState = uiState,
+                    geometry = calibrationGeometry,
+                    progress = calibrationProgress,
+                    onRetry = { viewModel.retryCalibration() },
+                    onCancel = { viewModel.stopTracking() }
+                )
 
-            TrackingStatus.TRACKING, TrackingStatus.FACE_LOST -> TrackingScreen(
-                uiState = uiState,
-                onStop = { viewModel.stopTracking() },
-                onRecalibrate = { viewModel.recalibrate() },
-                onAnchorTap = { x, y -> viewModel.onTap(x, y) }
-            )
+                TrackingStatus.TRACKING, TrackingStatus.FACE_LOST -> TrackingScreen(
+                    uiState = uiState,
+                    overlayState = overlayState,
+                    overlayModeLabel = overlaySettings.mode.label,
+                    canDrawOverlays = hasOverlayPermission,
+                    onStop = { viewModel.stopTracking() },
+                    onRecalibrate = { viewModel.recalibrate() },
+                    onAnchorTap = { x, y -> viewModel.onTap(x, y) },
+                    onToggleOverlay = { enable ->
+                        if (!enable) {
+                            viewModel.setOverlayEnabled(false)
+                        } else if (!Settings.canDrawOverlays(context)) {
+                            openOverlayPermissionSettings(context)
+                        } else {
+                            beginOverlayStart()
+                        }
+                    },
+                    onOpenOverlaySettings = { showSettings = true }
+                )
 
-            else -> IdleScreen(
-                uiState = uiState,
-                onStart = { viewModel.startCalibration() },
-                onStop = { viewModel.stopTracking() },
-                onModelSelected = { viewModel.setTrackingModel(it) }
-            )
+                else -> IdleScreen(
+                    uiState = uiState,
+                    onStart = { viewModel.startCalibration() },
+                    onStop = { viewModel.stopTracking() },
+                    onModelSelected = { viewModel.setTrackingModel(it) },
+                    onOpenOverlaySettings = { showSettings = true }
+                )
+            }
         }
 
         val px = uiState.gazeX
         val py = uiState.gazeY
-        if (uiState.status == TrackingStatus.TRACKING && px != null && py != null) {
+        if (!showSettings && uiState.status == TrackingStatus.TRACKING && px != null && py != null) {
             val pointerAlpha = if (uiState.pointerConfidence < 0.75f) 0.55f else 1f
             GazePointer(x = px, y = py, alpha = pointerAlpha)
         }
@@ -293,7 +373,8 @@ private fun IdleScreen(
     uiState: GraeaeUiState,
     onStart: () -> Unit,
     onStop: () -> Unit,
-    onModelSelected: (TrackingModel) -> Unit
+    onModelSelected: (TrackingModel) -> Unit,
+    onOpenOverlaySettings: () -> Unit
 ) {
     val isError = uiState.status == TrackingStatus.ERROR
     Column(
@@ -313,6 +394,14 @@ private fun IdleScreen(
         StatusCard(message = uiState.logMessage, isError = isError)
         Spacer(Modifier.height(20.dp))
         TrackingModelSelector(selected = uiState.trackingModel, onSelect = onModelSelected)
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(
+            onClick = onOpenOverlaySettings,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier.fillMaxWidth().height(48.dp)
+        ) {
+            Text("Overlay settings")
+        }
         Spacer(Modifier.height(20.dp))
         if (isError) {
             FilledTonalButton(
@@ -387,9 +476,14 @@ private fun TrackingModelSelector(
 @Composable
 private fun TrackingScreen(
     uiState: GraeaeUiState,
+    overlayState: OverlayRuntimeState,
+    overlayModeLabel: String,
+    canDrawOverlays: Boolean,
     onStop: () -> Unit,
     onRecalibrate: () -> Unit,
-    onAnchorTap: (Float, Float) -> Unit
+    onAnchorTap: (Float, Float) -> Unit,
+    onToggleOverlay: (Boolean) -> Unit,
+    onOpenOverlaySettings: () -> Unit
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
         // Background tap layer: tapping where you are looking adds a drift
@@ -404,37 +498,74 @@ private fun TrackingScreen(
                 }
         )
         Column(
-            modifier = Modifier.fillMaxSize().padding(24.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Icon(Icons.Default.Visibility, null, Modifier.size(72.dp), tint = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.height(16.dp))
-            Text("Graeae Neural Core", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(32.dp))
-            StatusCard(message = uiState.logMessage)
+            Icon(Icons.Default.Visibility, null, Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.height(12.dp))
+            Text("Graeae Neural Core", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(20.dp))
+            StatusCard(message = uiState.logMessage)
+            Spacer(Modifier.height(10.dp))
             Text(
                 "Tap anywhere you are looking to correct drift — no full recalibration needed.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(14.dp))
+            val overlayText = when {
+                overlayState.error != null -> "Overlay: ${overlayState.error}"
+                overlayState.enabled && overlayState.visible -> "Overlay ($overlayModeLabel) visible over other apps."
+                overlayState.enabled -> "Overlay ($overlayModeLabel) armed — switch to another app to use it."
+                else -> "Overlay off — mode: $overlayModeLabel."
+            }
+            Text(
+                overlayText,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (overlayState.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = { onToggleOverlay(!overlayState.enabled) },
+                modifier = Modifier.fillMaxWidth().height(52.dp)
+            ) {
+                Text(
+                    when {
+                        overlayState.enabled -> "Stop overlay"
+                        !canDrawOverlays -> "Grant overlay permission"
+                        else -> "Start overlay over other apps"
+                    }
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onOpenOverlaySettings,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
+                Text("Overlay settings")
+            }
+            Spacer(Modifier.height(8.dp))
             OutlinedButton(
                 onClick = onRecalibrate,
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary),
                 border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
-                modifier = Modifier.fillMaxWidth().height(56.dp)
+                modifier = Modifier.fillMaxWidth().height(52.dp)
             ) {
-                Text("Recalibrate (9 points)")
+                Text("Recalibrate (17 points)")
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
             OutlinedButton(
                 onClick = onStop,
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                 border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.error),
-                modifier = Modifier.fillMaxWidth().height(56.dp)
+                modifier = Modifier.fillMaxWidth().height(52.dp)
             ) {
                 Icon(Icons.Default.Stop, null)
                 Spacer(Modifier.width(8.dp))
@@ -532,7 +663,7 @@ private fun CalibrationOverlay(
             ) {
                 Text("Cancel", fontWeight = FontWeight.SemiBold)
             }
-            // Keep the bottom 5x5 calibration row (edge-inset dot) clear of Cancel.
+            // Keep the bottom edge calibration dot clear of Cancel.
             Spacer(Modifier.height(48.dp))
         }
     }
@@ -569,4 +700,12 @@ private fun openAppSettings(context: Context) {
         Uri.fromParts("package", context.packageName, null)
     ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     context.startActivity(intent)
+}
+
+private fun openOverlayPermissionSettings(context: Context) {
+    val intent = Intent(
+        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+        Uri.parse("package:${context.packageName}")
+    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(intent) }
 }
