@@ -41,10 +41,7 @@ enum class TrackingModel(val label: String) {
     IRIS_LANDMARKS("Iris landmarks (default)"),
 
     /** Alternative MediaPipe eye-look blendshapes, useful for comparison. */
-    BLENDSHAPES("Eye blendshapes (experimental)"),
-
-    /** ResNet-50 L2CS-Net trained on Gaze360, run locally through LiteRT GPU/CPU. */
-    L2CS_HEAVY("L2CS ResNet-50 (heavy, experimental)")
+    BLENDSHAPES("Eye blendshapes (experimental)")
 }
 
 data class GraeaeUiState(

@@ -85,6 +85,7 @@ import dev.animeshvarma.graeae.model.TrackingModel
 import dev.animeshvarma.graeae.model.TrackingStatus
 import dev.animeshvarma.graeae.overlay.OverlayMode
 import dev.animeshvarma.graeae.overlay.OverlayRuntimeState
+import dev.animeshvarma.graeae.overlay.PassThroughBackdrop
 import dev.animeshvarma.graeae.ui.components.GazePointer
 
 private fun hasCameraPermission(context: Context): Boolean =
@@ -139,7 +140,12 @@ fun HomeScreen(
     }
     val beginOverlayStart: () -> Unit = {
         val doStart: () -> Unit = {
-            if (overlaySettings.mode == OverlayMode.BLUR &&
+            val wantsBlurBackdrop = if (overlaySettings.touchPassThrough) {
+                overlaySettings.passThroughBackdrop == PassThroughBackdrop.BLUR
+            } else {
+                overlaySettings.mode == OverlayMode.BLUR
+            }
+            if (wantsBlurBackdrop &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
             ) {
                 val mpm = context.getSystemService(MediaProjectionManager::class.java)

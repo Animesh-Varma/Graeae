@@ -110,7 +110,12 @@ class OverlayWindowController(private val serviceContext: Context) {
     fun isVisible(): Boolean = added && view?.visibility == View.VISIBLE
 
     /** Effective mode currently drawn (capture override or fallback). */
-    fun effectiveMode(): OverlayMode = fallbackMode ?: settings.mode
+    fun effectiveMode(): OverlayMode = fallbackMode ?: when {
+        settings.touchPassThrough && settings.passThroughBackdrop == PassThroughBackdrop.BLUR ->
+            OverlayMode.BLUR
+        settings.touchPassThrough -> OverlayMode.SHOW
+        else -> settings.mode
+    }
 
     fun setFallbackMode(mode: OverlayMode?) {
         fallbackMode = mode

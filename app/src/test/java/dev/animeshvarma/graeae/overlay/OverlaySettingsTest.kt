@@ -23,6 +23,8 @@ class OverlaySettingsTest {
         assertEquals(0.35, s.overlayCutoffHz(), 0.01)
         assertTrue(s.predictionEnabled)
         assertFalse(s.touchPassThrough)
+        assertEquals(0.60f, s.passThroughDim, 0.001f)
+        assertEquals(PassThroughBackdrop.DARK, s.passThroughBackdrop)
         assertFalse(s.keepScreenOn)
     }
 
@@ -36,7 +38,8 @@ class OverlaySettingsTest {
             pointerRadiusDp = 1,
             offsetXDp = 500f,
             offsetYDp = -500f,
-            smoothing = 5f
+            smoothing = 5f,
+            passThroughDim = 2f
         ).normalize()
         assertEquals(0.40f, raw.spotRadiusFraction, 0.001f)
         assertEquals(0f, raw.featherFraction, 0.001f)
@@ -46,6 +49,7 @@ class OverlaySettingsTest {
         assertEquals(24f, raw.offsetXDp, 0.001f)
         assertEquals(-24f, raw.offsetYDp, 0.001f)
         assertEquals(1f, raw.smoothing, 0.001f)
+        assertEquals(0.8f, raw.passThroughDim, 0.001f)
 
         val low = OverlaySettings(
             spotRadiusFraction = 0f,
@@ -53,7 +57,8 @@ class OverlaySettingsTest {
             outsideDim = 5f,
             blurRadiusDp = -4,
             pointerRadiusDp = 99,
-            smoothing = -3f
+            smoothing = -3f,
+            passThroughDim = -1f
         ).normalize()
         assertEquals(0.06f, low.spotRadiusFraction, 0.001f)
         assertEquals(0.9f, low.featherFraction, 0.001f)
@@ -61,6 +66,7 @@ class OverlaySettingsTest {
         assertEquals(0, low.blurRadiusDp)
         assertEquals(40, low.pointerRadiusDp)
         assertEquals(0f, low.smoothing, 0.001f)
+        assertEquals(0f, low.passThroughDim, 0.001f)
     }
 
     @Test
@@ -79,6 +85,40 @@ class OverlaySettingsTest {
         assertEquals(OverlayMode.DIM, blurDim.effectiveMode(captureActive = false))
         assertEquals(OverlayMode.SHOW, OverlaySettings(mode = OverlayMode.SHOW).effectiveMode(false))
         assertEquals(OverlayMode.DIM, OverlaySettings(mode = OverlayMode.DIM).effectiveMode(false))
+        // Blur is disabled below API 34: falls back even if captureActive was requested.
+        assertEquals(
+            OverlayMode.SHOW,
+            blurShow.effectiveMode(captureActive = true, blurSupported = false)
+        )
+        assertEquals(
+            OverlayMode.DIM,
+            blurDim.effectiveMode(captureActive = true, blurSupported = false)
+        )
+    }
+
+    @Test
+    fun `pass-through backdrop supports dark scrim opacity and API34 blur fallback`() {
+        val dark = OverlaySettings(
+            touchPassThrough = true,
+            passThroughBackdrop = PassThroughBackdrop.DARK,
+            mode = OverlayMode.DIM
+        )
+        assertFalse(dark.requestsBlur())
+        assertFalse(dark.wantsBlurBackdrop(blurSupported = true))
+        // Dark pass-through always renders the opaque scrim (window alpha controls transparency).
+        assertEquals(OverlayMode.SHOW, dark.effectiveMode(captureActive = true, blurSupported = true))
+
+        val blur = OverlaySettings(
+            touchPassThrough = true,
+            passThroughBackdrop = PassThroughBackdrop.BLUR,
+            mode = OverlayMode.SHOW
+        )
+        assertTrue(blur.requestsBlur())
+        assertTrue(blur.wantsBlurBackdrop(blurSupported = true))
+        assertFalse(blur.wantsBlurBackdrop(blurSupported = false))
+        assertEquals(OverlayMode.BLUR, blur.effectiveMode(captureActive = true, blurSupported = true))
+        assertEquals(OverlayMode.SHOW, blur.effectiveMode(captureActive = false, blurSupported = true))
+        assertEquals(OverlayMode.SHOW, blur.effectiveMode(captureActive = true, blurSupported = false))
     }
 
     @Test
@@ -114,22 +154,40 @@ class OverlaySettingsTest {
     }
 
     @Test
-    fun `window alpha allows touch pass-through only when requested and capped`() {
+    fun `pass-through window alpha uses passThroughDim and never exceeds obscuring cap`() {
         assertEquals(1f, effectiveWindowAlpha(OverlaySettings(touchPassThrough = false), 0.8f), 0.0001f)
         assertEquals(
-            0.72f,
-            effectiveWindowAlpha(OverlaySettings(touchPassThrough = true, outsideDim = 0.72f), 0.8f),
+            0f,
+            effectiveWindowAlpha(OverlaySettings(touchPassThrough = true, passThroughDim = 0f), 0.8f),
             0.0001f
         )
+        assertEquals(
+            0.45f,
+            effectiveWindowAlpha(OverlaySettings(touchPassThrough = true, passThroughDim = 0.45f), 0.8f),
+            0.0001f
+        )
+        // Android 12+ clamp: values above 0.8 are capped at maxObscuringOpacity.
         assertEquals(
             0.8f,
-            effectiveWindowAlpha(OverlaySettings(touchPassThrough = true, outsideDim = 1f), 0.8f),
+            effectiveWindowAlpha(OverlaySettings(touchPassThrough = true, passThroughDim = 1f), 0.8f),
             0.0001f
         )
-        // Pre-Android 12 pass-through is not opacity-capped.
+        // Lower device maximum caps further.
+        assertEquals(
+            0.6f,
+            effectiveWindowAlpha(OverlaySettings(touchPassThrough = true, passThroughDim = 0.75f), 0.6f),
+            0.0001f
+        )
+        // Pre-Android 12 pass-through is not opacity-capped by the platform.
+        assertEquals(
+            0.75f,
+            effectiveWindowAlpha(OverlaySettings(touchPassThrough = true, passThroughDim = 0.75f), 1f),
+            0.0001f
+        )
+        // Non-passThrough ignores passThroughDim.
         assertEquals(
             1f,
-            effectiveWindowAlpha(OverlaySettings(touchPassThrough = true, outsideDim = 1f), 1f),
+            effectiveWindowAlpha(OverlaySettings(touchPassThrough = false, passThroughDim = 0.2f), 0.8f),
             0.0001f
         )
     }

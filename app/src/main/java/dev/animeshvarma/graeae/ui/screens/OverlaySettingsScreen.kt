@@ -33,6 +33,7 @@ import dev.animeshvarma.graeae.overlay.BlurFallback
 import dev.animeshvarma.graeae.overlay.OverlayMode
 import dev.animeshvarma.graeae.overlay.OverlayRuntimeState
 import dev.animeshvarma.graeae.overlay.OverlaySettings
+import dev.animeshvarma.graeae.overlay.PassThroughBackdrop
 import kotlin.math.roundToInt
 
 @Composable
@@ -110,7 +111,12 @@ fun OverlaySettingsScreen(
                         modifier = Modifier.fillMaxWidth().height(44.dp)
                     ) { Text("Allow notifications") }
                 }
-                if (settings.mode == OverlayMode.BLUR && blurSupported) {
+                val requestsBlur = if (settings.touchPassThrough) {
+                    settings.passThroughBackdrop == PassThroughBackdrop.BLUR
+                } else {
+                    settings.mode == OverlayMode.BLUR
+                }
+                if (requestsBlur && blurSupported) {
                     Text(
                         "Blur asks for screen capture consent each time. Pick a single app (not Entire screen).",
                         style = MaterialTheme.typography.bodySmall,
@@ -122,35 +128,103 @@ fun OverlaySettingsScreen(
 
         Text(
             "Show: exact spotlight (opaque outside, clear feathered hole). Dim: softer translucent " +
-                "scrim that can let touches through. Blur (experimental, Android 14+): captures an app " +
-                "and blurs it outside the hole — latency, consent, and FLAG_SECURE black-out apply.",
+                "scrim. Blur (experimental, Android 14+): captures an app and blurs it outside the " +
+                "hole — latency, consent, and FLAG_SECURE black-out apply. Touch pass-through lets " +
+                "taps reach the app below with adjustable darkness or a Blur backdrop.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        Text("Mode", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OverlayMode.entries.forEach { mode ->
-                val enabled = mode != OverlayMode.BLUR || blurSupported
-                FilterChip(
-                    selected = settings.mode == mode,
-                    enabled = enabled,
-                    onClick = {
-                        val next = when (mode) {
-                            OverlayMode.DIM -> settings.copy(
-                                mode = mode,
-                                outsideDim = if (settings.mode == OverlayMode.SHOW) OverlaySettings.DIM_DEFAULT_OUTSIDE else settings.outsideDim
+        SwitchRow(
+            title = "Let touches through (pass-through click)",
+            subtitle = "Window alpha is capped at 80% so taps reach the app below; choose dark scrim opacity or a Blur backdrop",
+            checked = settings.touchPassThrough,
+            onChange = { onSettingsChange(settings.copy(touchPassThrough = it)) }
+        )
+
+        if (settings.touchPassThrough) {
+            Text("Pass-through backdrop", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PassThroughBackdrop.entries.forEach { backdrop ->
+                    val enabled = backdrop != PassThroughBackdrop.BLUR || blurSupported
+                    FilterChip(
+                        selected = settings.passThroughBackdrop == backdrop,
+                        enabled = enabled,
+                        onClick = { onSettingsChange(settings.copy(passThroughBackdrop = backdrop)) },
+                        label = {
+                            Text(
+                                if (backdrop == PassThroughBackdrop.BLUR && !blurSupported) {
+                                    "Blur (needs Android 14+)"
+                                } else {
+                                    backdrop.label
+                                }
                             )
-                            OverlayMode.SHOW -> settings.copy(
-                                mode = mode,
-                                outsideDim = if (settings.mode == OverlayMode.DIM && settings.outsideDim <= 0.73f) 1.0f else settings.outsideDim
-                            )
-                            OverlayMode.BLUR -> settings.copy(mode = mode)
                         }
-                        onSettingsChange(next)
-                    },
-                    label = { Text(if (mode == OverlayMode.BLUR && !blurSupported) "Blur (needs Android 14+)" else mode.label) }
+                    )
+                }
+            }
+            if (settings.passThroughBackdrop == PassThroughBackdrop.BLUR && !blurSupported) {
+                Text(
+                    "Blur needs Android 14+; pass-through will use the dark scrim fallback.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            ParamSlider(
+                label = "Pass-through darkness / opacity",
+                value = settings.passThroughDim,
+                range = 0f..OverlaySettings.PASS_THROUGH_MAX_ALPHA,
+                valueText = "${(settings.passThroughDim * 100).roundToInt()}% dark " +
+                    "(${(100 - settings.passThroughDim * 100).roundToInt()}% see-through)",
+                onChange = { onSettingsChange(settings.copy(passThroughDim = it)) }
+            )
+            Text(
+                "Android 12+ caps pass-through overlay opacity at 80% so touches pass through. " +
+                    "Lower values are more transparent. Dark pass-through is a dim, not a privacy shield.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (settings.passThroughBackdrop == PassThroughBackdrop.BLUR && blurSupported) {
+                Text(
+                    "Blur backdrop: asks for screen capture consent each start; pick a single app. " +
+                        "The gaze hole stays transparent (live app); outside is blurred at the chosen opacity. " +
+                        "Falls back to the dark scrim on cancel/stop/protected content.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                ParamSlider(
+                    label = "Blur strength",
+                    value = settings.blurRadiusDp.toFloat(),
+                    range = 0f..48f,
+                    valueText = "${settings.blurRadiusDp} dp",
+                    onChange = { onSettingsChange(settings.copy(blurRadiusDp = it.roundToInt())) }
+                )
+            }
+        } else {
+            Text("Mode", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverlayMode.entries.forEach { mode ->
+                    val enabled = mode != OverlayMode.BLUR || blurSupported
+                    FilterChip(
+                        selected = settings.mode == mode,
+                        enabled = enabled,
+                        onClick = {
+                            val next = when (mode) {
+                                OverlayMode.DIM -> settings.copy(
+                                    mode = mode,
+                                    outsideDim = if (settings.mode == OverlayMode.SHOW) OverlaySettings.DIM_DEFAULT_OUTSIDE else settings.outsideDim
+                                )
+                                OverlayMode.SHOW -> settings.copy(
+                                    mode = mode,
+                                    outsideDim = if (settings.mode == OverlayMode.DIM && settings.outsideDim <= 0.73f) 1.0f else settings.outsideDim
+                                )
+                                OverlayMode.BLUR -> settings.copy(mode = mode)
+                            }
+                            onSettingsChange(next)
+                        },
+                        label = { Text(if (mode == OverlayMode.BLUR && !blurSupported) "Blur (needs Android 14+)" else mode.label) }
+                    )
+                }
             }
         }
 
@@ -168,13 +242,15 @@ fun OverlaySettingsScreen(
             valueText = "${(settings.featherFraction * 100).roundToInt()}%",
             onChange = { onSettingsChange(settings.copy(featherFraction = it)) }
         )
-        ParamSlider(
-            label = "Darkness outside",
-            value = settings.outsideDim,
-            range = 0.30f..1.0f,
-            valueText = "${(settings.outsideDim * 100).roundToInt()}%",
-            onChange = { onSettingsChange(settings.copy(outsideDim = it)) }
-        )
+        if (!settings.touchPassThrough) {
+            ParamSlider(
+                label = "Darkness outside",
+                value = settings.outsideDim,
+                range = 0.30f..1.0f,
+                valueText = "${(settings.outsideDim * 100).roundToInt()}%",
+                onChange = { onSettingsChange(settings.copy(outsideDim = it)) }
+            )
+        }
 
         Text("Scrim colour", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
         ColorSwatches(
@@ -217,7 +293,7 @@ fun OverlaySettingsScreen(
             onChange = { onSettingsChange(settings.copy(showCrosshair = it)) }
         )
 
-        if (settings.mode == OverlayMode.BLUR) {
+        if (!settings.touchPassThrough && settings.mode == OverlayMode.BLUR) {
             ParamSlider(
                 label = "Blur strength",
                 value = settings.blurRadiusDp.toFloat(),
@@ -266,12 +342,6 @@ fun OverlaySettingsScreen(
         )
 
         SwitchRow(
-            title = "Let touches through",
-            subtitle = "Screen is no longer a privacy shield: window alpha capped at 80% so taps reach the app below",
-            checked = settings.touchPassThrough,
-            onChange = { onSettingsChange(settings.copy(touchPassThrough = it)) }
-        )
-        SwitchRow(
             title = "Keep screen on",
             subtitle = "Hold the display awake while the overlay runs",
             checked = settings.keepScreenOn,
@@ -287,7 +357,7 @@ fun OverlaySettingsScreen(
             "System UI (status/navigation bars, keyboard, notification shade, lock screen) is drawn " +
                 "above the overlay; apps can hide overlays on secure screens. " +
                 "The default opaque shield blocks touches to apps underneath; turn the overlay off " +
-                "from the notification or this app to interact.",
+                "from the notification or this app to interact. Pass-through lets taps through via <=80% window opacity.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

@@ -104,7 +104,12 @@ class GazeOverlayView(context: Context) : View(context) {
         return x to y
     }
 
-    internal fun effectiveMode(): OverlayMode = modeOverride ?: settings.mode
+    internal fun effectiveMode(): OverlayMode = modeOverride ?: when {
+        settings.touchPassThrough && settings.passThroughBackdrop == PassThroughBackdrop.BLUR ->
+            OverlayMode.BLUR
+        settings.touchPassThrough -> OverlayMode.SHOW
+        else -> settings.mode
+    }
 
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat()
@@ -120,8 +125,27 @@ class GazeOverlayView(context: Context) : View(context) {
             OverlayMode.BLUR -> {
                 val frame = captureFrame
                 if (frame != null && !frame.isRecycled && captureVisible) {
-                    drawBlurredBackdrop(canvas, frame, w, h)
-                    drawSharpHole(canvas, frame, cx, cy, radius, stops, w, h)
+                    if (settings.touchPassThrough) {
+                        // Pass-through blur: keep the gaze hole transparent so
+                        // the live app stays sharp there; the blurred backdrop
+                        // is drawn at window alpha (<= 0.8, touches pass).
+                        val layer = canvas.saveLayer(RectF(0f, 0f, w, h), null)
+                        drawBlurredBackdrop(canvas, frame, w, h)
+                        maskPaint.shader = RadialGradient(
+                            cx, cy, radius.coerceAtLeast(1f),
+                            intArrayOf(Color.WHITE, Color.WHITE, Color.TRANSPARENT),
+                            stops,
+                            Shader.TileMode.CLAMP
+                        )
+                        maskPaint.xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                        canvas.drawRect(0f, 0f, w, h, maskPaint)
+                        maskPaint.shader = null
+                        maskPaint.xfermode = null
+                        canvas.restoreToCount(layer)
+                    } else {
+                        drawBlurredBackdrop(canvas, frame, w, h)
+                        drawSharpHole(canvas, frame, cx, cy, radius, stops, w, h)
+                    }
                 } else {
                     // Capture not ready / selected app hidden / protected:
                     // blank dark frame; service switches override to fallback
@@ -132,8 +156,12 @@ class GazeOverlayView(context: Context) : View(context) {
                 }
             }
             OverlayMode.SHOW, OverlayMode.DIM -> {
-                val scrimAlpha = ((Color.alpha(settings.scrimColor) / 255f) *
-                    settings.outsideDim.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
+                // Pass-through dark scrim is drawn fully opaque in the view and
+                // its transparency is controlled by window alpha (passThroughDim,
+                // clamped <= 0.8 by Android 12+ for NOT_TOUCHABLE overlays).
+                val dim = if (settings.touchPassThrough) 1f else settings.outsideDim.coerceIn(0f, 1f)
+                val scrimAlpha = ((Color.alpha(settings.scrimColor) / 255f) * dim * 255f)
+                    .toInt().coerceIn(0, 255)
                 val outside = Color.argb(
                     scrimAlpha,
                     Color.red(settings.scrimColor),

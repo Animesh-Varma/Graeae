@@ -43,8 +43,8 @@ class GazeUiSmokeTest {
         compose.onNodeWithText("Hole size").assertIsDisplayed()
         compose.onNodeWithText("Show").assertIsDisplayed()
         compose.onNodeWithText("Dim").assertIsDisplayed()
-        compose.onNodeWithText("Show circle / pointer ring").assertIsDisplayed()
-        compose.onNodeWithText("Let touches through").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Show circle / pointer ring").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Let touches through", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Back").performScrollTo().performClick()
         compose.onNodeWithText("Initiate Neural Calibration").assertIsDisplayed()
     }

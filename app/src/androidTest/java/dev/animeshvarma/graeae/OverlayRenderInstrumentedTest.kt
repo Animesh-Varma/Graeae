@@ -125,4 +125,53 @@ class OverlayRenderInstrumentedTest {
         assertEquals(255, Color.alpha(bmp.getPixel(5, 5)))
         assertEquals(0, Color.alpha(bmp.getPixel(100, 100)))
     }
+
+    @Test
+    fun passThroughDarkDrawsFullScrimForWindowAlphaControl() {
+        val settings = OverlaySettings(
+            mode = OverlayMode.SHOW,
+            touchPassThrough = true,
+            passThroughDim = 0.5f,
+            showPointer = false,
+            scrimColor = Color.BLACK,
+            spotRadiusFraction = 0.20f,
+            featherFraction = 0.10f
+        )
+        val bmp = render(settings)
+        // View draws the scrim opaque; window alpha (0.5, <=0.8) controls transparency.
+        assertEquals(255, Color.alpha(bmp.getPixel(5, 5)))
+        assertEquals(Color.BLACK, bmp.getPixel(5, 5))
+        assertEquals(0, Color.alpha(bmp.getPixel(100, 100)))
+    }
+
+    @Test
+    fun passThroughBlurKeepsGazeHoleTransparentOverBlurredBackdrop() {
+        val frame = Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 200) {
+            for (x in 0 until 200) {
+                frame.setPixel(
+                    x, y,
+                    if (((x / 4) + (y / 4)) % 2 == 0) Color.RED else Color.BLUE
+                )
+            }
+        }
+        val settings = OverlaySettings(
+            mode = OverlayMode.SHOW,
+            touchPassThrough = true,
+            passThroughBackdrop = dev.animeshvarma.graeae.overlay.PassThroughBackdrop.BLUR,
+            passThroughDim = 0.6f,
+            showPointer = false,
+            spotRadiusFraction = 0.20f,
+            featherFraction = 0.10f,
+            blurRadiusDp = 14
+        )
+        val bmp = render(settings, frame = frame)
+        // Pass-through blur lets the live app show through the hole.
+        assertEquals(0, Color.alpha(bmp.getPixel(100, 100)))
+        val outside = bmp.getPixel(10, 10)
+        assertEquals(255, Color.alpha(outside))
+        val r = Color.red(outside)
+        val b = Color.blue(outside)
+        assertTrue("outside=($r,$b) should be blurred mix", r > 20 && b > 20)
+    }
 }

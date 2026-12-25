@@ -244,27 +244,45 @@ class GazeOverlayService : Service(), BlurCapture.Listener {
         OverlaySettingsStore.set(this, settings)
     }
 
-    /** Enable/disable the plain Show/Dim overlay (Blur uses startBlurOverlay). */
+    private fun blurSupported(): Boolean =
+        Build.VERSION.SDK_INT >= OverlaySettings.BLUR_MIN_API
+
+    private fun blurFallbackLabel(settings: OverlaySettings): String =
+        if (settings.touchPassThrough) "dark scrim" else settings.blurFallback.label
+
+    private fun blurNeedsConsentMessage(settings: OverlaySettings): String =
+        if (!blurSupported()) {
+            "Blur needs Android 14+ — using ${blurFallbackLabel(settings)}"
+        } else {
+            "Screen capture consent needed for Blur — using ${blurFallbackLabel(settings)}"
+        }
+
+    private fun desiredFallbackMode(settings: OverlaySettings, captureActive: Boolean): OverlayMode? = when {
+        !settings.requestsBlur() -> null
+        captureActive && blurSupported() -> null
+        else -> fallbackFor(settings)
+    }
+
+    /** Enable/disable the plain Show/Dim/Pass-through overlay (Blur uses startBlurOverlay). */
     fun setOverlayEnabled(enable: Boolean): Boolean {
         if (enable) {
             if (!canDrawOverlays()) {
                 return failOverlayEnable("Overlay permission not granted")
             }
-            if (overlaySettings.mode == OverlayMode.BLUR && !captureActive) {
-                // Consent was not provided in this flow; fall back to Show/Dim
-                // and tell the user instead of starting mediaProjection FGS.
-                overlayError = "Screen capture consent needed for Blur — using ${overlaySettings.blurFallback.label}"
+            val requestsBlur = overlaySettings.requestsBlur()
+            if (requestsBlur && !captureActive) {
+                // Consent was not provided in this flow; fall back to the dark
+                // scrim/fallback and tell the user instead of starting mediaProjection FGS.
+                overlayError = blurNeedsConsentMessage(overlaySettings)
+            } else {
+                overlayError = null
             }
             val ok = overlay.setEnabled(true)
             if (!ok) return failOverlayEnable(overlay.lastError ?: "Overlay permission not granted")
-            if (!captureActive) {
-                overlay.setFallbackMode(fallbackFor(overlaySettings))
-            } else {
-                overlay.setFallbackMode(null)
+            overlay.setFallbackMode(desiredFallbackMode(overlaySettings, captureActive))
+            if (requestsBlur && !captureActive) {
+                overlayError = blurNeedsConsentMessage(overlaySettings)
             }
-            overlayError = if (overlaySettings.mode == OverlayMode.BLUR && !captureActive) {
-                "Screen capture consent needed for Blur — using ${overlaySettings.blurFallback.label}"
-            } else null
         } else {
             stopCapture(notifyFallback = false)
             overlay.setEnabled(false)
@@ -289,8 +307,9 @@ class GazeOverlayService : Service(), BlurCapture.Listener {
 
     /** Start experimental Blur capture after MediaProjection consent (API 34+). */
     fun startBlurOverlay(resultCode: Int, data: Intent?): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            overlayError = "Blur needs Android 14+ — using ${overlaySettings.blurFallback.label}"
+        if (!blurSupported()) {
+            overlayError = blurNeedsConsentMessage(overlaySettings)
+            if (!canDrawOverlays()) return failOverlayEnable("Overlay permission not granted")
             val ok = overlay.setEnabled(true)
             if (ok) overlay.setFallbackMode(fallbackFor(overlaySettings))
             publishOverlayState()
@@ -310,7 +329,9 @@ class GazeOverlayService : Service(), BlurCapture.Listener {
         stopCapture(notifyFallback = false)
         ensureForeground(includeProjection = true)
         overlayError = null
-        overlay.setFallbackMode(null)
+        // Keep the fallback (dark scrim / Show / Dim) visible until the first
+        // captured frame arrives so the screen never flashes black.
+        overlay.setFallbackMode(desiredFallbackMode(overlaySettings, captureActive = false))
         try {
             val c = BlurCapture(this, resultCode, data, this)
             capture = c
@@ -324,10 +345,8 @@ class GazeOverlayService : Service(), BlurCapture.Listener {
         return true
     }
 
-    private fun fallbackFor(settings: OverlaySettings): OverlayMode = when (settings.blurFallback) {
-        BlurFallback.SHOW -> OverlayMode.SHOW
-        BlurFallback.DIM -> OverlayMode.DIM
-    }
+    private fun fallbackFor(settings: OverlaySettings): OverlayMode =
+        if (settings.touchPassThrough) OverlayMode.SHOW else settings.blurFallbackMode()
 
     private fun stopCapture(notifyFallback: Boolean) {
         capture?.stop()
@@ -336,14 +355,10 @@ class GazeOverlayService : Service(), BlurCapture.Listener {
         overlay.setCaptureVisible(true)
         overlay.setCaptureFrame(null)
         if (overlay.isEnabled()) {
-            if (overlaySettings.mode == OverlayMode.BLUR) {
-                overlay.setFallbackMode(fallbackFor(overlaySettings))
-            } else {
-                overlay.setFallbackMode(null)
-            }
+            overlay.setFallbackMode(desiredFallbackMode(overlaySettings, captureActive = false))
         }
-        if (notifyFallback && overlaySettings.mode == OverlayMode.BLUR) {
-            overlayError = "Screen capture stopped — using ${overlaySettings.blurFallback.label}"
+        if (notifyFallback && overlaySettings.requestsBlur()) {
+            overlayError = "Screen capture stopped — using ${blurFallbackLabel(overlaySettings)}"
         }
         if (foregroundTypes != 0 && capture == null) {
             // Remove mediaProjection type by re-promoting with camera|specialUse.
@@ -360,14 +375,14 @@ class GazeOverlayService : Service(), BlurCapture.Listener {
         overlay.setCaptureVisible(true)
         overlay.setCaptureFrame(null)
         overlay.setFallbackMode(fallbackFor(overlaySettings))
-        overlayError = "$message — using ${overlaySettings.blurFallback.label}"
+        overlayError = "$message — using ${blurFallbackLabel(overlaySettings)}"
         if (foregroundTypes != 0) ensureForeground(includeProjection = false)
         publishOverlayState()
         updateNotification()
     }
 
     override fun onFrame(frame: Bitmap) {
-        if (!captureActive || overlaySettings.mode != OverlayMode.BLUR || !overlay.isEnabled()) {
+        if (!captureActive || !overlaySettings.wantsBlurBackdrop(blurSupported()) || !overlay.isEnabled()) {
             frame.recycle()
             return
         }
@@ -384,7 +399,7 @@ class GazeOverlayService : Service(), BlurCapture.Listener {
         captureActive = false
         overlay.setCaptureFrame(null)
         overlay.setFallbackMode(fallbackFor(overlaySettings))
-        overlayError = "$reason — using ${overlaySettings.blurFallback.label}"
+        overlayError = "$reason — using ${blurFallbackLabel(overlaySettings)}"
         if (foregroundTypes != 0) ensureForeground(includeProjection = false)
         publishOverlayState()
         updateNotification()
@@ -401,15 +416,23 @@ class GazeOverlayService : Service(), BlurCapture.Listener {
     private fun applySettings(settings: OverlaySettings) {
         overlaySettings = settings.normalize()
         overlay.setSettings(overlaySettings)
-        if (overlaySettings.mode != OverlayMode.BLUR && captureActive) {
+        val wantsBlur = overlaySettings.wantsBlurBackdrop(blurSupported())
+        if (captureActive && !wantsBlur) {
             stopCapture(notifyFallback = false)
             overlayError = null
-        } else if (overlaySettings.mode == OverlayMode.BLUR && overlay.isEnabled() && !captureActive) {
-            overlay.setFallbackMode(fallbackFor(overlaySettings))
-        } else if (overlay.isEnabled() && captureActive) {
-            overlay.setFallbackMode(null)
+        }
+        if (overlay.isEnabled()) {
+            overlay.setFallbackMode(desiredFallbackMode(overlaySettings, captureActive))
+            if (overlaySettings.requestsBlur() && !captureActive) {
+                overlayError = blurNeedsConsentMessage(overlaySettings)
+            } else if (!overlaySettings.requestsBlur()) {
+                overlayError = null
+            } else if (captureActive) {
+                overlayError = null
+            }
         }
         publishOverlayState()
+        updateNotification()
     }
 
     private fun startTracking(model: TrackingModel) {
@@ -540,6 +563,8 @@ class GazeOverlayService : Service(), BlurCapture.Listener {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val text = when {
+            overlayOn && overlaySettings.touchPassThrough && captureActive -> "Gaze blur pass-through active"
+            overlayOn && overlaySettings.touchPassThrough -> "Gaze pass-through overlay active"
             overlayOn && overlaySettings.mode == OverlayMode.BLUR -> "Gaze blur overlay active"
             overlayOn -> "Gaze ${overlaySettings.mode.label} overlay active"
             else -> "Gaze tracking active"

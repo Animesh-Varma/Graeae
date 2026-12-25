@@ -51,6 +51,7 @@ object OverlaySettingsStore {
         val d = OverlaySettings.DEFAULTS
         val modeName = p.getString("mode", d.mode.name)
         val fallbackName = p.getString("blurFallback", d.blurFallback.name)
+        val passThroughBackdropName = p.getString("passThroughBackdrop", d.passThroughBackdrop.name)
         return OverlaySettings(
             mode = OverlayMode.entries.firstOrNull { it.name == modeName } ?: d.mode,
             enabled = p.getBoolean("enabled", d.enabled),
@@ -69,6 +70,9 @@ object OverlaySettingsStore {
             smoothing = p.getFloat("smoothing", d.smoothing),
             predictionEnabled = p.getBoolean("predictionEnabled", d.predictionEnabled),
             touchPassThrough = p.getBoolean("touchPassThrough", d.touchPassThrough),
+            passThroughDim = p.getFloat("passThroughDim", d.passThroughDim),
+            passThroughBackdrop = PassThroughBackdrop.entries.firstOrNull { it.name == passThroughBackdropName }
+                ?: d.passThroughBackdrop,
             keepScreenOn = p.getBoolean("keepScreenOn", d.keepScreenOn),
             showHandle = p.getBoolean("showHandle", d.showHandle)
         ).normalize()
@@ -95,6 +99,8 @@ object OverlaySettingsStore {
             .putFloat("smoothing", s.smoothing)
             .putBoolean("predictionEnabled", s.predictionEnabled)
             .putBoolean("touchPassThrough", s.touchPassThrough)
+            .putFloat("passThroughDim", s.passThroughDim)
+            .putString("passThroughBackdrop", s.passThroughBackdrop.name)
             .putBoolean("keepScreenOn", s.keepScreenOn)
             .putBoolean("showHandle", s.showHandle)
             .apply()

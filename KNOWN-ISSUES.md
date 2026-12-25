@@ -10,7 +10,7 @@ as verified here.
   iris extraction, Quick/Standard/Detailed calibration convergence, weighted ridge/slice LOO gates,
   pose-conditioned accuracy, tap-anchor refitting, pointer accuracy, mirroring/sign on real
   hardware, blink gating, One Euro feel, display-rate glide, latency, coasting behaviour and
-  thermal behaviour are **unverified** on the 22 Dec build.
+  thermal behaviour are **unverified** on the current build.
 - There is **no accuracy claim**. A 9-dot sweep on a physical device (Pixel 9 / Realme 7), reporting
   error in pixels and as a percentage of `min(W, H)` at two distances and with/without glasses, is
   still required.
@@ -89,25 +89,31 @@ as verified here.
 - **Blur mode is capture-based and approximate.** It is the only way to blur other apps while
   keeping the area you look at sharp. It needs a MediaProjection consent every session, a
   `mediaProjection` foreground service, and Android 14+ single-app capture. Expect ~2-5 frames of
-  extra motion lag, and the hole shows a captured frame, not live pixels.
+  extra motion lag; normal Blur shows a captured frame in the hole, while pass-through Blur keeps
+  the gaze hole transparent over the live app and shows the blurred capture at the chosen window
+  opacity (≤80%). Both are experimental/unverified on hardware.
 - **Protected content is black.** Windows marked `FLAG_SECURE` (banking, password, DRM video) are
   excluded from screen capture. Blur falls back to Show/Dim with a message.
 - **Whole-screen capture includes this overlay** (Android <14, or if user picks "Entire screen"):
   the blurred layer feeds back into the next frame (over-darkening/ghosting). Use single-app
   capture in the system dialog. Not available below Android 14 with a hole.
-- **Blur needs Android 12+ rendering, recommended Android 14+; below that Blur is disabled.**
+- **Blur needs Android 14+ capture; below API 34 Blur (normal mode and pass-through backdrop) is
+  disabled in the UI and falls back to Show/Dim or the dark pass-through scrim with a message.**
 - **Show/Lighten cannot hide system-drawn UI**: status bar icons, navigation bar, keyboard (IME),
   notification shade, lock screen and system dialogs are drawn above the overlay. An app can
   also hide our overlay (`setHideOverlayWindows`) on password/banking screens.
-- **No tap-through the hole.** Android 12+ `DisplayPolicy` automatically clamps
-  `TYPE_APPLICATION_OVERLAY` windows carrying `FLAG_NOT_TOUCHABLE` and alpha > 0.8 to alpha 0.8
-  (official compat behaviour), which would make the default "privacy shield" 20 % transparent
-  and let touches through. This build therefore omits `FLAG_NOT_TOUCHABLE` when
-  `touchPassThrough = false`: the default opaque overlay consumes touches and is truly opaque
-  black (outside the hole). The optional `touchPassThrough` switch re-adds `FLAG_NOT_TOUCHABLE`
-  and sets window alpha ≤ `InputManager.getMaximumObscuringOpacityForTouch()` (0.8): touches pass
-  through, but the outside is only dim (not a shield). A small always-touchable handle window is
-  not implemented; notification/app toggle stops the shield.
+- **Pass-through click / touch behavior.** Input is per-window, not per-region. Android 12+
+  `DisplayPolicy` automatically clamps `TYPE_APPLICATION_OVERLAY` windows carrying
+  `FLAG_NOT_TOUCHABLE` and alpha > 0.8 down to 0.8 (official compat behaviour). The default
+  privacy shield (`touchPassThrough = false`) therefore omits `FLAG_NOT_TOUCHABLE`: it consumes
+  touches and stays fully opaque (outside the hole), so Show/Dim/Blur behavior is unchanged when
+  pass-through is off. Enabling **Let touches through (pass-through click)** re-adds
+  `FLAG_NOT_TOUCHABLE` and sets window alpha to `passThroughDim` (0–80%, capped by
+  `InputManager.getMaximumObscuringOpacityForTouch()`), controlling darkness/transparency; the
+  backdrop is either a dark scrim (drawn opaque in-view, transparency via window alpha; a dim,
+  **not** a privacy shield) or experimental capture Blur on Android 14+ with dark-scrim fallback.
+  A small always-touchable handle window is not implemented; notification/app toggle stops the
+  shield. Pass-through Blur and real-device touch behavior are unverified on hardware.
 - **Screen lock stops capture** (system auto-stop). Each session needs fresh consent; no
   background auto-restart (Android 15 SYSTEM_ALERT_WINDOW/visible-overlay rule, Android 12+
   background FGS restrictions). `ACTION_SCREEN_OFF` stops tracking/overlay; restart from the app.
@@ -125,9 +131,9 @@ as verified here.
   resize callbacks, but gaze calibration coordinates are content-area/portrait-based; rotation
   behaviour and selected-app capture alignment are unverified on hardware.
 - **MediaProjection Blur path is unverified in this build**: consent dialog, single-app capture,
-  capture frames, fallback on cancel/stop/protected content, and FGS mediaProjection type have
-  not been exercised on a real device; Show/Dim rendering and the window recipe were
-  verified on Android 13/17 emulators (and Pixel 9 if connected).
+  capture frames, fallback on cancel/stop/protected content, pass-through Blur backdrop, and FGS
+  mediaProjection type have not been exercised on a real device; Show/Dim rendering, pass-through
+  window-alpha/flags and the window recipe were verified on Android 13/17 emulators.
 
 ## Coordinates and orientation
 
@@ -140,28 +146,12 @@ as verified here.
 ## Local-only dependency detail
 
 - MediaPipe `tasks-core` depends on `datatransport` (its stats logger is created unconditionally)
-  and declares `INTERNET` and `ACCESS_NETWORK_STATE`; LiteRT's NPU manager declares foreground
-  service (data sync), wake lock and boot permissions. Those network/data-sync/wake-lock/boot
-  permissions are stripped from the merged manifest with `tools:node="remove"`; the app's own
-  service declares only camera / mediaProjection / specialUse FGS types plus
-  `SYSTEM_ALERT_WINDOW` and `POST_NOTIFICATIONS`. The app only uses GPU/CPU LiteRT compilation.
-  MediaPipe's stats logger may print harmless `TransportRuntime ... ACCESS_NETWORK_STATE`
-  warnings when connectivity changes; the permission is stripped and no upload is possible.
-
-## Heavy model (L2CS) liability
-
-- The bundled `l2cs_gaze_fp16.tflite` (ResNet-50, L2CS-Net trained on Gaze360, ~48 MB) is
-  experimental and selectable on the home screen. It does **not** solve calibration drift: it is a
-  generic appearance gaze model with no notion of this screen or the user's posture, so it still
-  needs per-user calibration and drift handling (the same preset ridge map and tap anchors apply).
-- **Licence/provenance:** L2CS code is MIT, but the Gaze360-trained weights are
-  research/non-commercial only under the Gaze360 dataset terms. The provenance of the local
-  `.tflite` conversion from `litert-community/L2CS-Gaze360-LiteRT` is unverified. This asset must
-  not ship in a product until the client confirms or replaces it; the default iris-landmark model
-  uses Apache-2.0 MediaPipe Face Landmarker.
-- Research review (18 Dec) found no evidence that higher camera resolution, GPU delegate, IMAGE mode
-  or a heavier landmark model improves iris accuracy: Face Landmarker input is fixed 256×256 and
-  `LIVE_STREAM` already gives temporal smoothing.
+  and declares `INTERNET` and `ACCESS_NETWORK_STATE`; both are stripped from the merged manifest
+  with `tools:node="remove"`. The app's own service declares only camera / mediaProjection /
+  specialUse FGS types plus `SYSTEM_ALERT_WINDOW` and `POST_NOTIFICATIONS`; the bundled
+  `face_landmarker.task` is the only third-party model. MediaPipe's stats logger may print
+  harmless `TransportRuntime ... ACCESS_NETWORK_STATE` warnings when connectivity changes; the
+  permission is stripped and no upload is possible.
 
 ## Not in this build
 

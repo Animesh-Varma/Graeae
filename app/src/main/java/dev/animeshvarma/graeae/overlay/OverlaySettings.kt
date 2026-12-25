@@ -19,6 +19,12 @@ enum class BlurFallback(val label: String) {
     DIM("Dim")
 }
 
+/** Backdrop used while touch pass-through is enabled. */
+enum class PassThroughBackdrop(val label: String) {
+    DARK("Dark scrim"),
+    BLUR("Blur (experimental)")
+}
+
 /**
  * Persisted overlay parameters (Loupe 22 Dec schema).
  *
@@ -52,6 +58,10 @@ data class OverlaySettings(
     val predictionEnabled: Boolean = true,
     /** Let touches through at the cost of opacity (window alpha <= 0.8). */
     val touchPassThrough: Boolean = false,
+    /** Darkness/opacity of the pass-through backdrop, 0..0.8 (capped by Android 12+). */
+    val passThroughDim: Float = 0.60f,
+    /** Backdrop while touch pass-through is enabled: dark scrim or capture blur. */
+    val passThroughBackdrop: PassThroughBackdrop = PassThroughBackdrop.DARK,
     val keepScreenOn: Boolean = false,
     val showHandle: Boolean = false
 ) {
@@ -63,25 +73,56 @@ data class OverlaySettings(
         pointerRadiusDp = pointerRadiusDp.coerceIn(6, 40),
         offsetXDp = offsetXDp.coerceIn(-MAX_OFFSET_DP, MAX_OFFSET_DP),
         offsetYDp = offsetYDp.coerceIn(-MAX_OFFSET_DP, MAX_OFFSET_DP),
-        smoothing = smoothing.coerceIn(0f, 1f)
+        smoothing = smoothing.coerceIn(0f, 1f),
+        passThroughDim = passThroughDim.coerceIn(0f, PASS_THROUGH_MAX_ALPHA)
     )
+
+    /** True when the user selected a blur backdrop (normal Blur mode or pass-through Blur). */
+    fun requestsBlur(): Boolean =
+        if (touchPassThrough) {
+            passThroughBackdrop == PassThroughBackdrop.BLUR
+        } else {
+            mode == OverlayMode.BLUR
+        }
+
+    /** True when the active overlay needs capture blur and the platform supports it (API 34+). */
+    fun wantsBlurBackdrop(blurSupported: Boolean): Boolean = requestsBlur() && blurSupported
 
     /** Map smoothing slider to a One-Euro-like cutoff in Hz (0.20..1.20). */
     fun overlayCutoffHz(): Double = (1.20 - smoothing * 1.00).coerceIn(0.20, 1.20)
 
     /** Effective drawing mode when capture is not active (BLUR falls back). */
-    fun effectiveMode(captureActive: Boolean): OverlayMode {
-        if (mode != OverlayMode.BLUR || captureActive) return mode
-        return when (blurFallback) {
-            BlurFallback.SHOW -> OverlayMode.SHOW
-            BlurFallback.DIM -> OverlayMode.DIM
+    fun effectiveMode(captureActive: Boolean, blurSupported: Boolean = true): OverlayMode {
+        if (touchPassThrough) {
+            // Pass-through dark scrim is drawn opaque and window alpha controls
+            // transparency; pass-through Blur uses capture when active/supported,
+            // otherwise falls back to the dark scrim.
+            return if (wantsBlurBackdrop(blurSupported) && captureActive) {
+                OverlayMode.BLUR
+            } else {
+                OverlayMode.SHOW
+            }
         }
+        if (mode != OverlayMode.BLUR || !blurSupported) {
+            return if (mode == OverlayMode.BLUR) blurFallbackMode() else mode
+        }
+        if (captureActive) return OverlayMode.BLUR
+        return blurFallbackMode()
+    }
+
+    fun blurFallbackMode(): OverlayMode = when (blurFallback) {
+        BlurFallback.SHOW -> OverlayMode.SHOW
+        BlurFallback.DIM -> OverlayMode.DIM
     }
 
     companion object {
         const val MAX_OFFSET_DP = 24f
         /** Default outsideDim when switching to DIM. */
         const val DIM_DEFAULT_OUTSIDE = 0.72f
+        /** Android 12+ untrusted-touch clamp for TYPE_APPLICATION_OVERLAY + NOT_TOUCHABLE. */
+        const val PASS_THROUGH_MAX_ALPHA = 0.8f
+        /** Minimum supported Android 14 for capture blur. */
+        const val BLUR_MIN_API = 34
         val DEFAULTS = OverlaySettings()
     }
 }
@@ -139,7 +180,9 @@ data class OverlayGeometry(
 /** Window alpha cap that lets touches pass through on Android 12+. */
 internal fun effectiveWindowAlpha(settings: OverlaySettings, maxObscuringOpacity: Float): Float {
     if (!settings.touchPassThrough) return 1f
-    return settings.outsideDim.coerceAtMost(maxObscuringOpacity.coerceIn(0.1f, 1f))
+    return settings.passThroughDim
+        .coerceIn(0f, OverlaySettings.PASS_THROUGH_MAX_ALPHA)
+        .coerceAtMost(maxObscuringOpacity.coerceIn(0f, 1f))
 }
 
 internal fun distance(x1: Float, y1: Float, x2: Float, y2: Float): Float =

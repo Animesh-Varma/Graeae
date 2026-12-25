@@ -25,12 +25,8 @@ network permission and no cloud component.
    carries head yaw/pitch/roll and translation, face-in-frame position/scale, and the eight
    `eyeLook*` blendshape scores, so the calibration can condition on posture.
    **Eye blendshapes (experimental)** instead combines MediaPipe's `eyeLook*` scores across both
-   eyes into a 2-D vector. **L2CS ResNet-50 (heavy, experimental)** crops the face from the
-   upright camera frame and runs L2CS-Net (Gaze360-trained, 48 MB LiteRT fp16) locally on the
-   GPU with CPU fallback via LiteRT, decoding its 90-bin yaw/pitch softmax into a 2-D feature
-   vector. All models use the same calibration and gating pipeline. Eye-blink blendshapes gate
-   validity in every model. L2CS does not fix drift and its Gaze360 weights are
-   research/non-commercial — see [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
+   eyes into a 2-D vector. Both local models use the same calibration and gating pipeline, and
+   eye-blink blendshapes gate validity in every model.
 4. **Selectable calibration detail (Quick 9 / Standard 17 / Detailed 25)** — stored in prefs and
    chosen on the home screen. All presets use safe edge-inset targets (`max(16dp, 2.5% of side)`,
    top/bottom capped at 48dp, corners +6dp) and fit weighted ridge regressions (centre 1.5, inner
@@ -63,29 +59,35 @@ network permission and no cloud component.
    (300 ms no face, 500 ms eyes closed). Blinks hold the pointer (never coast) and reset filter
    velocity; reopening near the held point resumes smoothly, a blink-saccade snaps. After face
    loss the pointer hides until 5 stable samples agree within 12% of the screen. A **Recalibrate
-   (17 points)** button reruns calibration in place.
+   (N points)** button reruns the selected preset's calibration in place.
 
 6. **System overlay modes** — a foreground `GazeOverlayService` (camera + specialUse FGS
    types; + mediaProjection while Blur capture is active) owns tracking and a full-screen
    `TYPE_APPLICATION_OVERLAY` window, hidden while Graeae's own UI is resumed and shown over
    other apps. **Show** (default): exact opaque scrim with a feathered transparent circular hole at
-   the gaze point. **Dim**: translucent scrim with a `touchPassThrough` option (window alpha
-   ≤ 0.8 so taps reach the app below; screen no longer hidden). **Blur (experimental, Android
-   14+)**: MediaProjection single-app capture, app-side blurred backdrop and the same frame
-   unblurred inside the feathered hole (`blurFallback` Show/Dim on cancellation, stop, error or
-   protected content). The service adapts to display changes, pauses on screen off, and exposes
+   the gaze point. **Dim**: translucent scrim. **Blur (experimental, Android 14+)**: MediaProjection
+   single-app capture, app-side blurred backdrop and the same frame unblurred inside the feathered
+   hole (`blurFallback` Show/Dim on cancellation, stop, error or protected content).
+   **Touch pass-through (pass-through click)**: when enabled, the overlay uses
+   `FLAG_NOT_TOUCHABLE` and window alpha is capped at `InputManager.getMaximumObscuringOpacityForTouch()`
+   (0.8), so taps reach the app below. Its backdrop can be a **Dark scrim** with an adjustable
+   pass-through darkness/opacity (0–80%, with transparency controlled by window alpha; not a
+   privacy shield) or **Blur** (capture-based, Android 14+, with the same single-app capture
+   consent; the gaze hole stays transparent over the live app and Blur below API 34 is
+   disabled/falls back to the dark scrim). Normal Show/Dim/Blur behavior is preserved when
+   pass-through is off. The service adapts to display changes, pauses on screen off, and exposes
    overlay settings (hole size, softness, darkness, scrim/pointer colours, pointer ring,
    crosshair, blur radius/fallback, smoothing 0.20–1.20 Hz, brief prediction toggle, nudge
-   offsets, touch pass-through, keep-screen-on). Because Android 12+ clamps
+   offsets, touch pass-through backdrop/opacity, keep-screen-on). Because Android 12+ clamps
    `FLAG_NOT_TOUCHABLE` overlays with alpha > 0.8 down to 0.8, the default privacy shield omits
-   `FLAG_NOT_TOUCHABLE` (fully opaque, consumes touches);
+   `FLAG_NOT_TOUCHABLE` (fully opaque, consumes touches).
 
 ## Project layout
 
 ```
 app/src/main/java/dev/animeshvarma/graeae/
   gaze/    pure Kotlin: IrisFeatures, BlendshapeFeatures, GazeCalibration, CalibrationLayout, OneEuroFilter, GazeSession
-  ml/      GazeTrackerEngine (CameraX + MediaPipe + iris features), ErrorReporter, L2csGazeEstimator
+  ml/      GazeTrackerEngine (CameraX + MediaPipe + iris features), ErrorReporter
   overlay/ GazeOverlayService (FGS), OverlayWindowController, GazeOverlayView, BlurCapture,
            OverlaySettings/Store
   model/   UI state and enums
@@ -134,10 +136,12 @@ device it enters the calibration overlay, otherwise it checks the visible camera
    **Terminate Tracking** or **Cancel** stops the camera.
 5. **Overlay modes**: open **Overlay settings** (from the idle or tracking screen) to pick
    Show/Dim/Blur, adjust hole size, edge softness, darkness, pointer/crosshair, blur radius and
-   fallback, smoothing, prediction, offsets, touch pass-through and keep-screen-on. Grant
-   "Display over other apps" via the settings card (or system Settings). Tap **Start overlay over
-   other apps** from the tracking screen; for Blur (Android 14+) accept the system screen-capture
-   dialog and pick a single app. Press Home/switch apps: the overlay appears over the other app
+   fallback, smoothing, prediction, offsets, keep-screen-on, and **Let touches through
+   (pass-through click)** with its dark-scrim opacity slider (0–80%) or experimental Blur backdrop
+   (Android 14+; disabled/falls back to dark scrim below Android 14). Grant "Display over other
+   apps" via the settings card (or system Settings). Tap **Start overlay over other apps** from
+   the tracking screen; for Blur (normal or pass-through, Android 14+) accept the system
+   screen-capture dialog and pick a single app. Press Home/switch apps: the overlay appears over the other app
    and is hidden while Graeae's UI is in front. Stop it with **Stop overlay** (or the notification
    action). Requires `POST_NOTIFICATIONS` for the foreground notification (denial only hides the
    notification; Android shows the FGS in Task Manager).
@@ -147,12 +151,10 @@ device it enters the calibration overlay, otherwise it checks the visible camera
 - `AndroidManifest.xml` declares `CAMERA`, `SYSTEM_ALERT_WINDOW` (overlay special access),
   `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_CAMERA` / `FOREGROUND_SERVICE_MEDIA_PROJECTION` /
   `FOREGROUND_SERVICE_SPECIAL_USE`, and `POST_NOTIFICATIONS`. `INTERNET`,
-  `ACCESS_NETWORK_STATE` (MediaPipe `datatransport`) and LiteRT's unused
-  `FOREGROUND_SERVICE_DATA_SYNC`/`WAKE_LOCK`/`RECEIVE_BOOT_COMPLETED` are stripped in the manifest
-  with `tools:node="remove"`; the app still has **no network permission and no cloud
-  component**. MediaPipe statistics warnings are harmless; no upload is possible.
-- The face/iris model (`app/src/main/assets/face_landmarker.task`) and the optional heavy gaze model
-  (`app/src/main/assets/l2cs_gaze_fp16.tflite`, LiteRT build of L2CS-Net by Ahmednull, MIT) are
+  `ACCESS_NETWORK_STATE` (MediaPipe `datatransport`) are stripped in the manifest with
+  `tools:node="remove"`; the app still has **no network permission and no cloud component**.
+  MediaPipe statistics warnings are harmless; no upload is possible.
+- Only the Apache-2.0 MediaPipe face/iris model (`app/src/main/assets/face_landmarker.task`) is
   bundled; nothing is downloaded.
 - Overlay Blur capture uses MediaProjection only when the user grants screen capture; frames stay
   in memory (no files, recording, logs of pixels, or network upload).
@@ -162,7 +164,8 @@ device it enters the calibration overlay, otherwise it checks the visible camera
 See [KNOWN-ISSUES.md](KNOWN-ISSUES.md). In short: there is no hardware accuracy claim, no head-pose
 gate yet, calibration is slow and restarts on failure, Show/Lighten cannot hide system UI,
 selective blur is capture-based/experimental with latency and FLAG_SECURE black-out, and the
-default overlay blocks touches to apps underneath (touch pass-through is dim-only).
+default overlay blocks touches to apps underneath; touch pass-through (0–80% dark scrim or
+experimental API 34+ Blur backdrop) is not a privacy shield.
 
 ## License
 
@@ -170,4 +173,4 @@ No license file has been chosen yet.
 
 ## Third-party model attribution
 
-- L2CS-Net (ResNet-50, Gaze360) by Ahmednull, MIT License; LiteRT fp16 conversion from `litert-community/L2CS-Gaze360-LiteRT` (Hugging Face). Used only for the optional heavy tracking model. The Gaze360-trained weights are research/non-commercial only; this asset must not ship in a product until its provenance and licence are confirmed by the client. The default iris-landmark model is MediaPipe Face Landmarker (Apache-2.0).
+- MediaPipe Face Landmarker (Apache-2.0) is the only bundled third-party model.
