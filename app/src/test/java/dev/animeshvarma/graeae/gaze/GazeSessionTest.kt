@@ -570,16 +570,29 @@ class GazeSessionTest {
     }
 
     @Test
-    fun `calibration presets expose 9 17 and 25 point layouts and start at centre`() {
+    fun `calibration presets expose 5 9 17 and 25 point layouts and start at centre`() {
+        assertEquals(5, CalibrationPreset.FAST.pointCount)
         assertEquals(9, CalibrationPreset.QUICK.pointCount)
         assertEquals(17, CalibrationPreset.STANDARD.pointCount)
         assertEquals(25, CalibrationPreset.DETAILED.pointCount)
+        assertEquals(CalibrationPreset.STANDARD, CalibrationPreset.DEFAULT)
+        assertEquals(CalibrationStep.CENTRE, CalibrationPreset.FAST.steps.first())
         assertEquals(CalibrationStep.CENTRE, CalibrationPreset.QUICK.steps.first())
         assertEquals(CalibrationStep.CENTRE, CalibrationPreset.STANDARD.steps.first())
         assertEquals(CalibrationStep.CENTRE, CalibrationPreset.DETAILED.steps.first())
+        assertEquals(
+            listOf(
+                CalibrationStep.CENTRE,
+                CalibrationStep.TOP_LEFT, CalibrationStep.TOP_RIGHT,
+                CalibrationStep.BOTTOM_RIGHT, CalibrationStep.BOTTOM_LEFT
+            ),
+            CalibrationPreset.FAST.steps
+        )
+        assertEquals(CalibrationPreset.FAST.pointCount, CalibrationPreset.FAST.steps.distinct().size)
         assertEquals(CalibrationPreset.QUICK.pointCount, CalibrationPreset.QUICK.steps.distinct().size)
         assertEquals(CalibrationPreset.STANDARD.pointCount, CalibrationPreset.STANDARD.steps.distinct().size)
         assertEquals(CalibrationPreset.DETAILED.pointCount, CalibrationPreset.DETAILED.steps.distinct().size)
+        assertEquals(CalibrationTier.IRIS4, CalibrationPreset.FAST.tier)
         assertEquals(CalibrationTier.IRIS4, CalibrationPreset.QUICK.tier)
         assertEquals(CalibrationTier.IRIS4_POSE, CalibrationPreset.STANDARD.tier)
         assertEquals(CalibrationTier.IRIS4_POSE_SQUARES, CalibrationPreset.DETAILED.tier)
@@ -622,6 +635,69 @@ class GazeSessionTest {
         assertEquals(1.5f, CalibrationLayout.weight(CalibrationStep.CENTRE), 0.001f)
         assertEquals(1.25f, CalibrationLayout.weight(CalibrationStep.INNER_TOP_RIGHT), 0.001f)
         assertEquals(1.0f, CalibrationLayout.weight(CalibrationStep.BOTTOM_MID), 0.001f)
+        // Fast (5): centre + four corners, centre weighted like Quick.
+        val fastZones = CalibrationPreset.FAST.steps.map { CalibrationLayout.zone(it) }
+        assertEquals(
+            listOf(
+                CalibrationZone.CENTRE,
+                CalibrationZone.EDGE, CalibrationZone.EDGE,
+                CalibrationZone.EDGE, CalibrationZone.EDGE
+            ),
+            fastZones
+        )
+        assertEquals(1.5f, CalibrationLayout.weight(CalibrationPreset.FAST.steps.first()), 0.001f)
+        for (step in CalibrationPreset.FAST.steps) {
+            val (x, y) = session.targetFor(step)!!
+            assertTrue("$step x=$x out of bounds", x >= 44f - 0.01f && x <= width - 44f + 0.01f)
+            assertTrue("$step y=$y out of bounds", y >= 60f - 0.01f && y <= height - 60f + 0.01f)
+        }
+        assertTrue(CalibrationPreset.FAST.summary.contains("5 points"))
+        assertTrue(CalibrationPreset.FAST.summary.contains("experimental"))
+    }
+
+    @Test
+    fun `fast five-point calibration steps through progress and reaches tracking`() {
+        val session = newSession(CalibrationPreset.FAST)
+        session.start()
+        session.onCameraReady()
+        assertEquals(CalibrationPreset.FAST.steps.first(), session.state.calibrationStep)
+        assertEquals(0f, session.state.progress, 0.001f)
+        var t = 0L
+        // First target: 8 discard frames, then 15 captured frames => about half progress.
+        val (firstX, firstY) = session.targetFor(session.state.calibrationStep)!!
+        val (fgx, fgy) = featureForScreen(firstX, firstY)
+        repeat(8 + 15) {
+            session.onSample(GazeSample(fgx, fgy), t)
+            t += 33
+        }
+        assertEquals(0.5f, session.state.progress, 0.02f)
+        assertEquals(CalibrationStep.CENTRE, session.state.calibrationStep)
+        // Finish the centre point (15 more captured frames), then the 4 corners.
+        repeat(15) {
+            session.onSample(GazeSample(fgx, fgy), t)
+            t += 33
+        }
+        assertEquals(CalibrationStep.TOP_LEFT, session.state.calibrationStep)
+        var completed = 0
+        while (session.state.calibrationStep != CalibrationStep.DONE) {
+            val step = session.state.calibrationStep
+            val (tx, ty) = session.targetFor(step)!!
+            t = feedPoint(session, tx, ty, t)
+            completed++
+            check(completed <= 6) {
+                "fast calibration did not finish: step=${session.state.calibrationStep} " +
+                    "msg=${session.state.message} err=${session.state.calibrationError}"
+            }
+        }
+        assertEquals(4, completed)
+        assertEquals(TrackingStatus.TRACKING, session.state.status)
+        assertEquals(TrackingStatus.TRACKING, session.state.status)
+        assertTrue(session.state.profileRevision > 0)
+        val (mx, my) = session.onSample(GazeSample(fgx, fgy), t).let {
+            it.pointerX!! to it.pointerY!!
+        }
+        assertEquals(540f, mx, 90f)
+        assertEquals(1200f, my, 120f)
     }
 
     @Test

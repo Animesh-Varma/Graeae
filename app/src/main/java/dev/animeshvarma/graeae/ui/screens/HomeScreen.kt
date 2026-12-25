@@ -80,6 +80,7 @@ import dev.animeshvarma.graeae.gaze.CalibrationGeometry
 import dev.animeshvarma.graeae.gaze.CalibrationLayout
 import dev.animeshvarma.graeae.gaze.CalibrationPreset
 import dev.animeshvarma.graeae.model.CalibrationStep
+import dev.animeshvarma.graeae.model.GraeaeCopy
 import dev.animeshvarma.graeae.model.GraeaeUiState
 import dev.animeshvarma.graeae.model.TrackingModel
 import dev.animeshvarma.graeae.model.TrackingStatus
@@ -284,6 +285,7 @@ fun HomeScreen(
                     onStop = { viewModel.stopTracking() },
                     onModelSelected = { viewModel.setTrackingModel(it) },
                     onPresetSelected = { viewModel.setCalibrationPreset(it) },
+                    onClearSavedCalibration = { viewModel.clearSavedCalibration() },
                     onOpenOverlaySettings = { showSettings = true }
                 )
             }
@@ -384,9 +386,11 @@ private fun IdleScreen(
     onStop: () -> Unit,
     onModelSelected: (TrackingModel) -> Unit,
     onPresetSelected: (CalibrationPreset) -> Unit,
+    onClearSavedCalibration: () -> Unit,
     onOpenOverlaySettings: () -> Unit
 ) {
     val isError = uiState.status == TrackingStatus.ERROR
+    val saved = uiState.savedProfileReady && !isError
     Column(
         modifier = Modifier.fillMaxSize().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -401,7 +405,23 @@ private fun IdleScreen(
         Spacer(Modifier.height(16.dp))
         Text("Graeae Neural Core", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(32.dp))
-        StatusCard(message = uiState.logMessage, isError = isError)
+        StatusCard(
+            message = if (saved) {
+                GraeaeCopy.idleStatusMessage(
+                    true, uiState.calibrationPreset.label, uiState.calibrationPreset.pointCount
+                )
+            } else uiState.logMessage,
+            isError = isError
+        )
+        if (saved) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                GraeaeCopy.SAVED_CALIBRATION_DETAIL,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+        }
         Spacer(Modifier.height(16.dp))
         TrackingModelSelector(selected = uiState.trackingModel, onSelect = onModelSelected)
         Spacer(Modifier.height(12.dp))
@@ -444,7 +464,13 @@ private fun IdleScreen(
             FilledTonalButton(onClick = onStart, modifier = Modifier.fillMaxWidth().height(56.dp)) {
                 Icon(Icons.Default.PlayArrow, null)
                 Spacer(Modifier.width(8.dp))
-                Text("Initiate Neural Calibration")
+                Text(GraeaeCopy.startLabel(saved))
+            }
+            if (saved) {
+                Spacer(Modifier.height(4.dp))
+                TextButton(onClick = onClearSavedCalibration) {
+                    Text(GraeaeCopy.CLEAR_SAVED_CALIBRATION)
+                }
             }
         }
     }
@@ -509,14 +535,14 @@ private fun CalibrationPresetSelector(
                 onClick = { expanded = true },
                 modifier = Modifier.fillMaxWidth().height(52.dp)
             ) {
-                Text("${selected.label} (${selected.pointCount} points)")
+                Text(GraeaeCopy.presetLabel(selected))
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 CalibrationPreset.entries.forEach { preset ->
                     DropdownMenuItem(
                         text = {
                             Column {
-                                Text("${preset.label} (${preset.pointCount} points)")
+                                Text(GraeaeCopy.presetLabel(preset))
                                 Text(
                                     preset.summary,
                                     style = MaterialTheme.typography.bodySmall,

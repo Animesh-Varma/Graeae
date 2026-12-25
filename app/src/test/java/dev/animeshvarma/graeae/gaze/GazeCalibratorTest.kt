@@ -408,4 +408,36 @@ class GazeCalibratorTest {
         val (_, bottomY) = calibration.map(sampleFor(0.5f, 0.70f))
         assertTrue("top=$topY bottom=$bottomY", topY < bottomY)
     }
+
+    @Test
+    fun `fast five-point iris4 linear solve succeeds and maps the corners`() {
+        val features = listOf(
+            0.5f to 0.5f,
+            0.75f to 0.3f, 0.25f to 0.3f,
+            0.25f to 0.7f, 0.75f to 0.7f
+        )
+        val targets = features.map { (gx, gy) -> trueX(gx) to trueY(gy) }
+        val points = features.indices.map { i ->
+            CalibrationPoint(
+                sampleFor(features[i].first, features[i].second),
+                targets[i].first,
+                targets[i].second
+            )
+        }
+        val result = GazeCalibrator.solve(points, width, height, CalibrationTier.IRIS4)
+        assertTrue("fast solve failed: $result", result is CalibrationResult.Success)
+        val cal = (result as CalibrationResult.Success).calibration
+        assertTrue("diagnostics=${cal.diagnostics}", cal.diagnostics.contains("tier=iris4"))
+        assertTrue("diagnostics=${cal.diagnostics}", cal.activeFeatureCount <= 4)
+        for ((gx, gy) in listOf(0.3f to 0.4f, 0.7f to 0.6f, 0.5f to 0.5f)) {
+            val (mx, my) = cal.map(sampleFor(gx, gy))
+            assertEquals("x diag=${cal.diagnostics}", trueX(gx), mx, 90f)
+            assertEquals("y diag=${cal.diagnostics}", trueY(gy), my, 160f)
+        }
+        // Five points are only accepted by the iris4 tier; other tiers still need 9.
+        assertTrue(GazeCalibrator.solve(points, width, height, CalibrationTier.IRIS4_POSE) is CalibrationResult.Failure)
+        assertTrue(
+            GazeCalibrator.solve(points, width, height, CalibrationTier.IRIS4_POSE_SQUARES) is CalibrationResult.Failure
+        )
+    }
 }

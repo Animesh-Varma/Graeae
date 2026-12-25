@@ -55,5 +55,28 @@ data class GraeaeUiState(
     val calibrationError: String? = null,
     val calibrationHint: String? = null,
     val trackingModel: TrackingModel = TrackingModel.IRIS_LANDMARKS,
-    val calibrationPreset: CalibrationPreset = CalibrationPreset.DEFAULT
+    val calibrationPreset: CalibrationPreset = CalibrationPreset.DEFAULT,
+    val savedProfileReady: Boolean = false
 )
+
+/** User-facing copy for the saved-calibration quick start / presets. */
+object GraeaeCopy {
+    const val SAVED_CALIBRATION_RESTORED = "Saved calibration restored — Start tracking"
+    const val SAVED_CALIBRATION_DETAIL =
+        "No need to repeat the calibration dots. Start tracking to resume immediately."
+    const val CLEAR_SAVED_CALIBRATION = "Clear saved calibration"
+    const val START_TRACKING = "Start tracking"
+    const val INITIATE_CALIBRATION = "Initiate Neural Calibration"
+
+    fun startLabel(savedProfileReady: Boolean): String =
+        if (savedProfileReady) START_TRACKING else INITIATE_CALIBRATION
+
+    fun idleStatusMessage(savedProfileReady: Boolean, presetLabel: String, pointCount: Int): String =
+        if (savedProfileReady) {
+            "$SAVED_CALIBRATION_RESTORED ($presetLabel, $pointCount points)"
+        } else {
+            "Ready to calibrate — choose a detail preset, then look at the dots."
+        }
+
+    fun presetLabel(preset: CalibrationPreset): String = "${preset.label} (${preset.pointCount} points)"
+}

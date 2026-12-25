@@ -27,22 +27,31 @@ network permission and no cloud component.
    **Eye blendshapes (experimental)** instead combines MediaPipe's `eyeLook*` scores across both
    eyes into a 2-D vector. Both local models use the same calibration and gating pipeline, and
    eye-blink blendshapes gate validity in every model.
-4. **Selectable calibration detail (Quick 9 / Standard 17 / Detailed 25)** — stored in prefs and
-   chosen on the home screen. All presets use safe edge-inset targets (`max(16dp, 2.5% of side)`,
-   top/bottom capped at 48dp, corners +6dp) and fit weighted ridge regressions (centre 1.5, inner
-   1.25, edge 1.0) with weighted leave-one-out CV and true unpenalised-intercept leverage. Quick
-   (default alternative, ~12 s): centre + 4 corners + 4 edge midpoints, iris4 linear only.
-   Standard (default, ~22 s): Loupe's 17-point edge-rich layout adding long-edge quarters and
-   inner 30/70 points, iris4 + gated pose tier. Detailed (~32 s): Standard plus remaining edge
-   quarters and inner midpoints (25 points), iris4 + gated pose + gated quadratic square terms
+4. **Selectable calibration detail (Fast 5 / Quick 9 / Standard 17 / Detailed 25) + saved local
+   profile** — stored in prefs and chosen on the home screen. All presets use safe edge-inset
+   targets (`max(16dp, 2.5% of side)`, top/bottom capped at 48dp, corners +6dp) and fit weighted
+   ridge regressions (centre 1.5, inner 1.25, edge 1.0) with weighted leave-one-out CV and true
+   unpenalised-intercept leverage. **Fast (5 points, experimental, ~7 s)**: centre + 4 corners,
+   iris4 linear/regularised only (the existing solver still requires ≥9 points for pose/square
+   tiers). **Quick (9 points, ~12 s)**: centre + 4 corners + 4 edge midpoints, iris4 linear only.
+   **Standard (17 points, default, ~22 s)**: Loupe's edge-rich layout adding long-edge quarters and
+   inner 30/70 points, iris4 + gated pose tier. **Detailed (25 points, ~32 s)**: Standard plus
+   remaining edge quarters and inner midpoints, iris4 + gated pose + gated quadratic square terms
    (`tL²,tR²,vL²,vR²`). Pose terms need ≥15 points and per-feature movement variance (yaw ≥1°,
    pitch ≥0.8°, face/scale ≥0.005); squares need ≥25 points; a richer tier is selected only if
-   weighted LOO RMS improves ≥10% (active features capped near n/2). Each point discards 8 settle
-   frames, captures 30 (retakes if spread > 0.02). Centre/inner/edge LOO slices are logged;
-   Loupe's strict 0.04/0.05/0.07 soft thresholds are warnings, while hard gates reject only gross
-   inconsistency (centre/global > 0.45×minDim, inner/edge > 0.35×minDim, any point > 1.10×minDim)
-   because the real Pixel 9 17-point capture measured centre 288 px / inner 154 / edge 233.
-   Diagnostics are logged under `GraeaeML`. No slope sign is assumed.
+   weighted LOO RMS improves ≥10% (active features capped near n/2).
+   On a successful calibration (and after each accepted tap anchor) Graeae saves a compact local
+   profile in `graeae_prefs`: fitted ridge parameters, base calibration points, tap anchors,
+   tracking model, preset and screen geometry. On the next launch, if the screen geometry,
+   model and preset still match and the JSON validates, it shows **Saved calibration restored —
+   Start tracking** and resumes tracking on camera-ready without repeating the dots. The profile
+   is cleared on screen size/orientation change, model/preset change, corrupt data, **Clear
+   saved calibration**, or user **Recalibrate**.
+   Each point discards 8 settle frames, captures 30 (retakes if spread > 0.02). Centre/inner/edge
+   LOO slices are logged; Loupe's strict 0.04/0.05/0.07 soft thresholds are warnings, while hard
+   gates reject only gross inconsistency (centre/global > 0.45×minDim, inner/edge > 0.35×minDim,
+   any point > 1.10×minDim) because the real Pixel 9 17-point capture measured centre 288 px /
+   inner 154 / edge 233. Diagnostics are logged under `GraeaeML`. No slope sign is assumed.
 5. **Online drift control, smoothing and short prediction** — tapping anywhere on the tracking
    screen where you are actually looking adds a **tap anchor**: the newest stable suffix of the
    ~0.5 s before the tap (blink open, spread <= 0.05, at least 3 samples) is added to a rolling
@@ -119,12 +128,15 @@ device it enters the calibration overlay, otherwise it checks the visible camera
    If access is denied, the card offers **Open settings** and **Try again**; the app re-checks when
    you return. Choose a **Tracking model** if you want to compare the experimental blendshape model;
    **Iris landmarks (default)** is selected first.
-2. Choose a **Calibration detail** preset on the home screen: **Quick (9 points)**, **Standard
-   (17 points, default)** or **Detailed (25 points)**. Tap **Initiate Neural Calibration**. The
-   screen shows "Starting camera…" until the camera is bound, then the dots for that preset
-   (centre first; progress copy shows "Point X of N"). Each point takes ~1.3 s (Quick ~12 s,
-   Standard ~22 s, Detailed ~32 s). Hold your gaze on each dot until its ring fills, keeping the
-   phone steady.
+2. Choose a **Calibration detail** preset on the home screen: **Fast (5 points, experimental)**,
+   **Quick (9 points)**, **Standard (17 points, default)** or **Detailed (25 points)**. Tap
+   **Initiate Neural Calibration**. The screen shows "Starting camera…" until the camera is bound,
+   then the dots for that preset (centre first; progress copy shows "Point X of N"). Each point
+   takes ~1.3 s (Fast ~7 s, Quick ~12 s, Standard ~22 s, Detailed ~32 s). Hold your gaze on each
+   dot until its ring fills, keeping the phone steady. If a valid saved profile matches the screen
+   geometry, model and preset, the home screen instead shows **Saved calibration restored — Start
+   tracking**; tap **Start tracking** to skip the dots (or **Clear saved calibration** to redo
+   them).
 3. If no face is found for about 1.5 s, the overlay says "No face detected — hold the phone at
    arm's length in even light." (or "Eyes closed — look at the dot."). If the calibration is
    rejected (not enough eye movement, degenerate/failed fit, or grossly inconsistent LOO) the
@@ -132,7 +144,8 @@ device it enters the calibration overlay, otherwise it checks the visible camera
 4. Once calibrated, the pointer follows your gaze smoothly, glides at display rate, dims and
    coasts briefly if tracking is lost, and holds (never coasts) through blinks. If it drifts as
    posture or eye geometry changes, tap anywhere you are actually looking to add a drift anchor
-   (the map refits online); **Recalibrate (N points)** reruns the full calibration if needed.
+   (the map refits online and accepted anchors are saved in the local profile); **Recalibrate
+   (N points)** clears the saved profile and reruns the full calibration if needed.
    **Terminate Tracking** or **Cancel** stops the camera.
 5. **Overlay modes**: open **Overlay settings** (from the idle or tracking screen) to pick
    Show/Dim/Blur, adjust hole size, edge softness, darkness, pointer/crosshair, blur radius and
@@ -158,11 +171,16 @@ device it enters the calibration overlay, otherwise it checks the visible camera
   bundled; nothing is downloaded.
 - Overlay Blur capture uses MediaProjection only when the user grants screen capture; frames stay
   in memory (no files, recording, logs of pixels, or network upload).
+- The saved calibration profile is a small JSON string in app-private `graeae_prefs`: fitted ridge
+  weights, per-point eye/pose features (not images), tap anchors, selected model/preset and screen
+  geometry. It contains no contacts, account, device identifiers or secrets, is never uploaded,
+  and is cleared by **Clear saved calibration**, **Recalibrate**, or mismatch/corruption.
 
 ## Known issues
 
 See [KNOWN-ISSUES.md](KNOWN-ISSUES.md). In short: there is no hardware accuracy claim, no head-pose
-gate yet, calibration is slow and restarts on failure, Show/Lighten cannot hide system UI,
+gate yet, first calibration still takes ~7–32 s (a valid saved profile skips repeats) and restarts
+on failure, Show/Lighten cannot hide system UI,
 selective blur is capture-based/experimental with latency and FLAG_SECURE black-out, and the
 default overlay blocks touches to apps underneath; touch pass-through (0–80% dark scrim or
 experimental API 34+ Blur backdrop) is not a privacy shield.

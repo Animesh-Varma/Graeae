@@ -8,8 +8,12 @@ import android.os.IBinder
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.animeshvarma.graeae.gaze.CalibrationGeometry
 import dev.animeshvarma.graeae.gaze.CalibrationPreset
+import dev.animeshvarma.graeae.gaze.CalibrationProfileStore
+import dev.animeshvarma.graeae.gaze.GazeSession
 import dev.animeshvarma.graeae.gaze.GazeState
+import dev.animeshvarma.graeae.model.GraeaeCopy
 import dev.animeshvarma.graeae.model.GraeaeUiState
 import dev.animeshvarma.graeae.model.TrackingModel
 import dev.animeshvarma.graeae.overlay.GazeOverlayService
@@ -40,7 +44,8 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
     private val _uiState = MutableStateFlow(
         GraeaeUiState(
             trackingModel = loadTrackingModel(),
-            calibrationPreset = loadCalibrationPreset()
+            calibrationPreset = loadCalibrationPreset(),
+            savedProfileReady = false
         )
     )
     val uiState: StateFlow<GraeaeUiState> = _uiState.asStateFlow()
@@ -58,6 +63,7 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
     private var collectingJobs: Job? = null
     private var pendingGeometry: ScreenGeometry? = null
     private var pendingOverlayEnable: Boolean? = null
+    private var lastHandledProfileRevision = 0
     private val pendingActions = ArrayDeque<(GazeOverlayService) -> Unit>()
     private var bound = false
 
@@ -132,6 +138,41 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
             geometry.widthPx, geometry.heightPx, geometry.edgeInsetX, geometry.edgeInsetY,
             geometry.cornerOffsetPx, geometry.contentOriginX, geometry.contentOriginY
         )
+        refreshSavedProfileState()
+    }
+
+    private fun resolvedGeometry(g: ScreenGeometry): CalibrationGeometry =
+        GazeSession.resolveGeometry(g.widthPx, g.heightPx, g.edgeInsetX, g.edgeInsetY, g.cornerOffsetPx)
+
+    /**
+     * Loads and validates the local saved calibration against the current
+     * model/preset/screen geometry; clears it on mismatch or corruption.
+     */
+    private fun refreshSavedProfileState() {
+        val stored = CalibrationProfileStore.load(app)
+        val geometry = pendingGeometry
+        val state = _uiState.value
+        val usable = stored != null &&
+            stored.isValid() &&
+            geometry != null &&
+            geometry.widthPx > 0f && geometry.heightPx > 0f &&
+            stored.matches(
+                trackingModel = state.trackingModel,
+                calibrationPreset = state.calibrationPreset,
+                geometry = resolvedGeometry(geometry)
+            )
+        if (stored != null && !usable) {
+            CalibrationProfileStore.clear(app)
+        }
+        val ready = usable
+        if (state.savedProfileReady != ready) {
+            _uiState.value = state.copy(
+                savedProfileReady = ready,
+                logMessage = if (state.status == dev.animeshvarma.graeae.model.TrackingStatus.IDLE || ready) {
+                    GraeaeCopy.idleStatusMessage(ready, state.calibrationPreset.label, state.calibrationPreset.pointCount)
+                } else state.logMessage
+            )
+        }
     }
 
     private fun loadTrackingModel(): TrackingModel {
@@ -147,6 +188,7 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
     fun setCalibrationPreset(preset: CalibrationPreset) {
         if (_uiState.value.calibrationPreset == preset) return
         prefs.edit().putString(KEY_CALIBRATION_PRESET, preset.name).apply()
+        CalibrationProfileStore.clear(app)
         _calibrationProgress.value = 0f
         _uiState.value = _uiState.value.copy(
             status = dev.animeshvarma.graeae.model.TrackingStatus.IDLE,
@@ -155,7 +197,8 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
             logMessage = "${preset.label} calibration (${preset.pointCount} points) selected — ready to calibrate.",
             calibrationError = null,
             calibrationHint = null,
-            calibrationPreset = preset
+            calibrationPreset = preset,
+            savedProfileReady = false
         )
         val s = service
         if (s != null) s.setCalibrationPreset(preset) else pendingActions.addLast { it.setCalibrationPreset(preset) }
@@ -164,6 +207,7 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
     fun setTrackingModel(model: TrackingModel) {
         if (_uiState.value.trackingModel == model) return
         prefs.edit().putString(KEY_TRACKING_MODEL, model.name).apply()
+        CalibrationProfileStore.clear(app)
         service?.stopTracking()
         _calibrationProgress.value = 0f
         _uiState.value = _uiState.value.copy(
@@ -173,13 +217,26 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
             logMessage = "${model.label} selected — ready to calibrate.",
             calibrationError = null,
             calibrationHint = null,
-            trackingModel = model
+            trackingModel = model,
+            savedProfileReady = false
+        )
+    }
+
+    fun clearSavedCalibration() {
+        CalibrationProfileStore.clear(app)
+        val state = _uiState.value
+        _uiState.value = state.copy(
+            savedProfileReady = false,
+            logMessage = GraeaeCopy.idleStatusMessage(false, state.calibrationPreset.label, state.calibrationPreset.pointCount)
         )
     }
 
     fun startCalibration() {
-        val model = _uiState.value.trackingModel
-        ContextCompat.startForegroundService(app, GazeOverlayService.startIntent(app, model))
+        val state = _uiState.value
+        ContextCompat.startForegroundService(
+            app,
+            GazeOverlayService.startIntent(app, state.trackingModel, state.calibrationPreset)
+        )
     }
 
     fun retryCalibration() {
@@ -188,6 +245,11 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun recalibrate() {
+        CalibrationProfileStore.clear(app)
+        _uiState.value = _uiState.value.copy(
+            savedProfileReady = false,
+            logMessage = "Recalibrating — hold steady and look at each dot until the ring fills."
+        )
         val s = service
         if (s != null) s.recalibrate() else pendingActions.addLast { it.recalibrate() }
     }
@@ -239,6 +301,17 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun apply(state: GazeState) {
         val overlay = _uiState.value
+        var savedReady = overlay.savedProfileReady
+        if (state.profileRevision > 0 && state.profileRevision != lastHandledProfileRevision) {
+            lastHandledProfileRevision = state.profileRevision
+            savedReady = pendingGeometry?.let { g ->
+                CalibrationProfileStore.load(app)?.matches(
+                    trackingModel = overlay.trackingModel,
+                    calibrationPreset = overlay.calibrationPreset,
+                    geometry = resolvedGeometry(g)
+                ) == true
+            } ?: true
+        }
         _uiState.value = GraeaeUiState(
             status = state.status,
             calibrationStep = state.calibrationStep,
@@ -246,11 +319,16 @@ class GraeaeViewModel(application: Application) : AndroidViewModel(application) 
             gazeY = state.pointerY,
             pointerConfidence = state.pointerConfidence,
             pointerPredicted = state.pointerPredicted,
-            logMessage = state.message,
+            logMessage = if (state.status == dev.animeshvarma.graeae.model.TrackingStatus.IDLE &&
+                savedReady && state.message == "Ready to calibrate."
+            ) {
+                GraeaeCopy.idleStatusMessage(true, overlay.calibrationPreset.label, overlay.calibrationPreset.pointCount)
+            } else state.message,
             calibrationError = state.calibrationError,
             calibrationHint = state.calibrationHint,
             trackingModel = overlay.trackingModel,
-            calibrationPreset = overlay.calibrationPreset
+            calibrationPreset = overlay.calibrationPreset,
+            savedProfileReady = savedReady
         )
         _calibrationProgress.value = state.progress
     }

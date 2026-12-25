@@ -12,19 +12,26 @@ enum class CalibrationTier { IRIS4, IRIS4_POSE, IRIS4_POSE_SQUARES }
 /**
  * User-selectable calibration detail. Presets nest by coverage and drive the
  * flow copy, target layout and the regression tier allowed:
+ * - Fast (5, experimental): centre + 4 corners; iris4 linear/regularised only.
  * - Quick (9): centre + 4 corners + 4 edge midpoints; iris4 only.
  * - Standard (17): Loupe edge-rich layout including long-edge quarters and
- *   inner 30/70 points; iris4 + pose tier (gated).
+ *   inner 30/70 points; iris4 + pose tier (gated). Default.
  * - Detailed (25): Standard + remaining edge quarters + 4 inner midpoints;
  *   iris4 + pose + quadratic square terms (gated).
  */
 enum class CalibrationPreset(val label: String, val summary: String, val tier: CalibrationTier) {
-    QUICK("Quick", "9 points · fastest, edges+centre", CalibrationTier.IRIS4),
+    FAST("Fast", "5 points · centre + corners (experimental)", CalibrationTier.IRIS4),
+    QUICK("Quick", "9 points · edges+centre", CalibrationTier.IRIS4),
     STANDARD("Standard", "17 points · edge-rich (default)", CalibrationTier.IRIS4_POSE),
     DETAILED("Detailed", "25 points · dense + quadratic", CalibrationTier.IRIS4_POSE_SQUARES);
 
     val steps: List<CalibrationStep>
         get() = when (this) {
+            FAST -> listOf(
+                CalibrationStep.CENTRE,
+                CalibrationStep.TOP_LEFT, CalibrationStep.TOP_RIGHT,
+                CalibrationStep.BOTTOM_RIGHT, CalibrationStep.BOTTOM_LEFT
+            )
             QUICK -> listOf(
                 CalibrationStep.CENTRE,
                 CalibrationStep.TOP_LEFT, CalibrationStep.TOP_MID, CalibrationStep.TOP_RIGHT,

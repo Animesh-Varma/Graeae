@@ -19,7 +19,9 @@ data class GazeState(
     val pointerPredicted: Boolean = false,
     val message: String = "Ready to calibrate.",
     val calibrationError: String? = null,
-    val calibrationHint: String? = null
+    val calibrationHint: String? = null,
+    /** Monotonic revision bumped when a calibration/anchor update is ready to persist. */
+    val profileRevision: Int = 0
 )
 
 /**
@@ -60,6 +62,8 @@ class GazeSession(
     private val calibrationPoints = mutableListOf<CalibrationPoint>()
     private val anchorPoints = mutableListOf<CalibrationPoint>()
     private var calibration: GazeCalibration? = null
+    private var restoredPending = false
+    private var profileRevision = 0
 
     private var discarded = 0
     private var captured = 0
@@ -115,6 +119,7 @@ class GazeSession(
             resetReacquisition()
             resetPointCounters()
             holdHintActive = false
+            restoredPending = false
             state = GazeState(message = "Screen changed — calibrate again.")
         }
         return wasActive
@@ -125,6 +130,7 @@ class GazeSession(
         if (preset == calibrationPreset) return state
         calibrationPreset = preset
         clearCalibration()
+        restoredPending = false
         filter.reset()
         resetReacquisition()
         resetPointCounters()
@@ -139,8 +145,11 @@ class GazeSession(
         return state
     }
 
-    /** Begins a session: the camera is starting, nothing is asked of the user yet. */
-    fun start(): GazeState {
+    /**
+     * Begins a session. When [restored] is a valid saved calibration snapshot,
+     * camera-ready skips the dots and resumes tracking immediately.
+     */
+    fun start(restored: CalibrationSnapshot? = null): GazeState {
         clearCalibration()
         filter.reset()
         resetReacquisition()
@@ -148,6 +157,19 @@ class GazeSession(
         holdHintActive = false
         lastValidMs = 0L
         lastCalibrationValidMs = -1L
+        restoredPending = false
+        if (restored != null && applySnapshot(restored)) {
+            restoredPending = true
+            profileRevision++
+            state = GazeState(
+                status = TrackingStatus.INITIALIZING,
+                calibrationStep = CalibrationStep.DONE,
+                progress = 0f,
+                message = "Starting camera — saved calibration restored…",
+                profileRevision = profileRevision
+            )
+            return state
+        }
         state = GazeState(
             status = TrackingStatus.INITIALIZING,
             calibrationStep = calibrationPreset.steps.first(),
@@ -158,8 +180,23 @@ class GazeSession(
     }
 
     /** Called by the engine once the camera is bound and frames are flowing. */
-    fun onCameraReady(): GazeState {
+    fun onCameraReady(nowMs: Long = -1L): GazeState {
         if (state.status != TrackingStatus.INITIALIZING) return state
+        if (restoredPending && calibration != null) {
+            restoredPending = false
+            filter.reset()
+            resetMotionState()
+            clearFeedback()
+            if (nowMs >= 0L) lastValidMs = nowMs
+            state = GazeState(
+                status = TrackingStatus.TRACKING,
+                calibrationStep = CalibrationStep.DONE,
+                progress = 0f,
+                message = "Tracking active — saved calibration restored.",
+                profileRevision = profileRevision
+            )
+            return state
+        }
         state = state.copy(
             status = TrackingStatus.CALIBRATING,
             calibrationStep = calibrationPreset.steps.first(),
@@ -175,8 +212,33 @@ class GazeSession(
         resetReacquisition()
         resetPointCounters()
         holdHintActive = false
+        restoredPending = false
         state = GazeState()
         return state
+    }
+
+    val currentPreset: CalibrationPreset get() = calibrationPreset
+    val currentGeometry: CalibrationGeometry get() = geometry
+
+    /** Exports the fitted map, base calibration points and accepted tap anchors. */
+    fun exportSnapshot(): CalibrationSnapshot? {
+        val cal = calibration ?: return null
+        return CalibrationSnapshot(
+            calibration = cal.exportData(),
+            basePoints = calibrationPoints.map { StoredCalibrationPoint.from(it) },
+            anchors = anchorPoints.map { StoredCalibrationPoint.from(it) }
+        )
+    }
+
+    private fun applySnapshot(snapshot: CalibrationSnapshot): Boolean {
+        if (!snapshot.isValid()) return false
+        val cal = snapshot.calibration.toCalibration() ?: return false
+        calibration = cal
+        calibrationPoints.clear()
+        calibrationPoints.addAll(snapshot.basePoints.map { it.toCalibrationPoint() })
+        anchorPoints.clear()
+        anchorPoints.addAll(snapshot.anchors.map { it.toCalibrationPoint() })
+        return true
     }
 
     /**
@@ -189,6 +251,7 @@ class GazeSession(
         clearCalibration()
         resetPointCounters()
         holdHintActive = false
+        restoredPending = false
         lastCalibrationValidMs = -1L
         state = GazeState(
             status = TrackingStatus.CALIBRATING,
@@ -210,6 +273,7 @@ class GazeSession(
         resetReacquisition()
         resetPointCounters()
         holdHintActive = false
+        restoredPending = false
         lastValidMs = 0L
         lastCalibrationValidMs = -1L
         state = GazeState(
@@ -329,6 +393,8 @@ class GazeSession(
                         newCal.diagnostics
                     )
                 )
+                profileRevision++
+                state = state.copy(profileRevision = profileRevision)
                 return acceptTap("Tracking active — drift anchor saved (${anchorPoints.size}).", nowMs)
             }
             is CalibrationResult.Failure -> {
@@ -513,11 +579,13 @@ class GazeSession(
                 resetMotionState()
                 lastValidMs = nowMs
                 Log.i("GraeaeML", "Calibration ok: ${result.calibration.diagnostics}; points=$pointsLog")
+                profileRevision++
                 state = GazeState(
                     status = TrackingStatus.TRACKING,
                     calibrationStep = CalibrationStep.DONE,
                     progress = 0f,
-                    message = "Tracking active."
+                    message = "Tracking active.",
+                    profileRevision = profileRevision
                 )
                 state
             }

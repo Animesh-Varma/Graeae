@@ -7,7 +7,8 @@ as verified here.
 
 - No physical front camera was available while this build was written: the emulator front feeds had
   no face (synthetic scene; host webcam frames were not delivered to the emulator). Face detection,
-  iris extraction, Quick/Standard/Detailed calibration convergence, weighted ridge/slice LOO gates,
+  iris extraction, Fast/Quick/Standard/Detailed calibration convergence, weighted ridge/slice LOO
+  gates, saved-profile restore and anchor persistence,
   pose-conditioned accuracy, tap-anchor refitting, pointer accuracy, mirroring/sign on real
   hardware, blink gating, One Euro feel, display-rate glide, latency, coasting behaviour and
   thermal behaviour are **unverified** on the current build.
@@ -18,9 +19,9 @@ as verified here.
   Android 13/17 emulator instrumented tests; real-app touch behaviour, rotation, system-UI
   overlays, Battery/thermal and Blur capture with a real MediaProjection consent are unverified
   on hardware (see "System overlay modes" below).
-- The emulator instrumentation test covers camera open, the calibration overlay and the camera-error
-  state only; a successful calibration is proven by JVM tests with synthetic iris data, not on a
-  device.
+- The emulator instrumentation test covers camera open, the calibration overlay, overlay controls
+  and the camera-error state only; a successful calibration, saved-profile restore and Fast preset
+  accuracy are proven by JVM tests with synthetic iris data, not on a face/device.
 - The drift fixes (per-eye features, head pose/translation conditioning, weighted preset ridge
   map, tap anchors) are unit-tested on synthetic data; the magnitude of each effect on the Pixel 9's
   front camera has **not** been measured on a face. In particular, head-pose weights can only be
@@ -28,13 +29,28 @@ as verified here.
 
 ## Calibration
 
-- Calibration detail is user-selectable (persisted `calibration_preset`): **Quick (9)** =
-  centre + 4 corners + 4 edge midpoints, iris4 only (~12 s); **Standard (17, default)** =
-  Loupe's edge-rich layout with long-edge quarters + inner 30/70 points, iris4 + gated pose
-  (~22 s); **Detailed (25)** = Standard + remaining edge quarters + 4 inner midpoints, iris4 +
-  gated pose + gated quadratic squares (tL²,tR²,vL²,vR²) (~32 s). Targets sit at
-  `max(16dp, 2.5% of side)` inset (top/bottom capped 48dp, corners +6dp). Each point takes ~1.3 s
-  (8 discarded + 30 captured frames) and retakes if trimmed spread exceeds 0.02.
+- Calibration detail is user-selectable (persisted `calibration_preset`): **Fast (5,
+  experimental)** = centre + 4 corners, iris4 linear/regularised only (~7 s; pose/square tiers
+  still require 9+ points); **Quick (9)** = centre + 4 corners + 4 edge midpoints, iris4 only
+  (~12 s); **Standard (17, default, unchanged)** = Loupe's edge-rich layout with long-edge
+  quarters + inner 30/70 points, iris4 + gated pose (~22 s); **Detailed (25)** = Standard +
+  remaining edge quarters + 4 inner midpoints, iris4 + gated pose + gated quadratic squares
+  (tL²,tR²,vL²,vR²) (~32 s). Targets sit at `max(16dp, 2.5% of side)` inset (top/bottom capped
+  48dp, corners +6dp). Each point takes ~1.3 s (8 discarded + 30 captured frames) and retakes if
+  trimmed spread exceeds 0.02. Fast is a convenience/experiment: 5 points cannot identify
+  posture/quadratic terms, so its accuracy is expected to be lower than Standard and has **not**
+  been measured on hardware; the default remains Standard until a Pixel 9/Realme 7 comparison
+  passes.
+- **Saved local calibration profile:** after a successful calibration and each accepted tap
+  anchor, Graeae stores a versioned JSON profile in `graeae_prefs` (fitted ridge weights, base
+  eye/pose feature points, tap anchors, model, preset and screen geometry; no images, contacts,
+  account or device IDs). If geometry/model/preset match and the JSON validates, the home screen
+  offers **Saved calibration restored — Start tracking** and the session resumes TRACKING as soon
+  as the camera is ready, without repeating dots. It is invalidated/cleared on width/height or
+  inset change (orientation swaps dimensions), model/preset change, corrupt JSON, **Clear saved
+  calibration**, or **Recalibrate**. Live restore on the Pixel 9 and anchor persistence across
+  process death are unit-tested with synthetic data / codec round-trips, but not yet verified on a
+  real face. The pref is app-private plain JSON, not hardware-backed encrypted storage.
 - **23 Dec calibration failure fix:** the 17-point capture on Pixel 9 succeeded at every dot but
   was rejected by Loupe's strict slice gates (real weighted LOO: rms 219.6 px, centre 287.6,
   inner 153.8, edge 232.6, train 161.8; strict limits were 43/54/76 px). Those strict limits

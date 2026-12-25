@@ -53,6 +53,25 @@ class GazeCalibration internal constructor(
 ) {
     fun map(sample: GazeSample): Pair<Float, Float> = mapFeatures(sample.modelFeatures())
 
+    internal fun exportData(): FittedCalibrationData = FittedCalibrationData(
+        activeIndices = activeIndices.toList(),
+        mean = mean.toList(),
+        std = std.toList(),
+        weightsX = weightsX.toList(),
+        weightsY = weightsY.toList(),
+        interceptX = interceptX,
+        interceptY = interceptY,
+        trainingResidualPx = trainingResidualPx,
+        looResidualPx = looResidualPx,
+        maxResidualPx = maxResidualPx,
+        centreResidualPx = centreResidualPx,
+        innerResidualPx = innerResidualPx,
+        edgeResidualPx = edgeResidualPx,
+        lambda = lambda,
+        activeFeatureCount = activeFeatureCount,
+        diagnostics = diagnostics
+    )
+
     internal fun mapFeatures(features: FloatArray): Pair<Float, Float> {
         val design = GazeCalibrator.designVector(features)
         var x = interceptX
@@ -81,6 +100,8 @@ class GazeCalibration internal constructor(
  */
 object GazeCalibrator {
     const val MIN_POINTS = 9
+    /** Fast (5-point centre + corners) is allowed only for the iris4-only tier. */
+    const val MIN_POINTS_FAST = 5
     const val MIN_FEATURE_RANGE = 0.004
     const val VAR_FLOOR = 1e-6
     /** Four quadratic squares (tL²,tR²,vL²,vR²) keep Detailed at 13 features / 25 points. */
@@ -395,8 +416,9 @@ object GazeCalibrator {
         screenHeightPx: Float,
         tierLimit: CalibrationTier = CalibrationTier.IRIS4_POSE_SQUARES
     ): CalibrationResult {
-        if (points.size < MIN_POINTS) {
-            return CalibrationResult.Failure("$MIN_POINTS calibration points are needed")
+        val minPoints = if (tierLimit == CalibrationTier.IRIS4) MIN_POINTS_FAST else MIN_POINTS
+        if (points.size < minPoints) {
+            return CalibrationResult.Failure("$minPoints calibration points are needed")
         }
         val minDim = minOf(screenWidthPx, screenHeightPx).toDouble()
 

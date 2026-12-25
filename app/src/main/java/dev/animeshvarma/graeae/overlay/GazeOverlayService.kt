@@ -28,6 +28,9 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import dev.animeshvarma.graeae.R
 import dev.animeshvarma.graeae.gaze.CalibrationPreset
+import dev.animeshvarma.graeae.gaze.CalibrationProfile
+import dev.animeshvarma.graeae.gaze.CalibrationProfileStore
+import dev.animeshvarma.graeae.gaze.CalibrationSnapshot
 import dev.animeshvarma.graeae.gaze.GazeSession
 import dev.animeshvarma.graeae.gaze.GazeState
 import dev.animeshvarma.graeae.ml.GazeTrackerEngine
@@ -89,6 +92,7 @@ class GazeOverlayService : Service(), BlurCapture.Listener {
     private var capture: BlurCapture? = null
     private var captureActive = false
     private var displayListener: DisplayManager.DisplayListener? = null
+    private var lastSavedProfileRevision = -1
 
     private val activityCallbacks = object : Application.ActivityLifecycleCallbacks {
         override fun onActivityCreated(activity: Activity, savedInstanceState: android.os.Bundle?) = Unit
@@ -147,6 +151,15 @@ class GazeOverlayService : Service(), BlurCapture.Listener {
                 ensureForeground(includeProjection = false)
                 val requested = intent.getStringExtra(EXTRA_MODEL)
                 val model = TrackingModel.entries.firstOrNull { it.name == requested } ?: trackingModel
+                val requestedPreset = intent.getStringExtra(EXTRA_PRESET)
+                    ?.let { name -> CalibrationPreset.entries.firstOrNull { it.name == name } }
+                if (requestedPreset != null && requestedPreset != session.currentPreset) {
+                    val stored = CalibrationProfileStore.load(this)
+                    if (stored != null && stored.calibrationPreset != requestedPreset) {
+                        CalibrationProfileStore.clear(this)
+                    }
+                    session.setCalibrationPreset(requestedPreset)
+                }
                 startTracking(model)
             }
             ACTION_STOP_OVERLAY -> setOverlayEnabled(false)
@@ -168,7 +181,15 @@ class GazeOverlayService : Service(), BlurCapture.Listener {
             widthPx, heightPx, edgeInsetX, edgeInsetY, cornerOffsetPx
         )
         updateGeometry(contentOriginX, contentOriginY, widthPx, heightPx)
+        invalidateProfileIfGeometryMismatch()
         if (changed) publish(session.state)
+    }
+
+    private fun invalidateProfileIfGeometryMismatch() {
+        val stored = CalibrationProfileStore.load(this) ?: return
+        if (!stored.matchesGeometry(session.currentGeometry)) {
+            CalibrationProfileStore.clear(this)
+        }
     }
 
     private fun updateGeometry(
@@ -221,6 +242,10 @@ class GazeOverlayService : Service(), BlurCapture.Listener {
     }
 
     fun setCalibrationPreset(preset: CalibrationPreset) {
+        val stored = CalibrationProfileStore.load(this)
+        if (stored != null && stored.calibrationPreset != preset) {
+            CalibrationProfileStore.clear(this)
+        }
         publish(session.setCalibrationPreset(preset))
     }
 
@@ -229,6 +254,7 @@ class GazeOverlayService : Service(), BlurCapture.Listener {
     }
 
     fun recalibrate() {
+        CalibrationProfileStore.clear(this)
         publish(session.recalibrate())
     }
 
@@ -448,13 +474,14 @@ class GazeOverlayService : Service(), BlurCapture.Listener {
         engine.stop()
         trackingModel = model
         lifecycleOwner.onStart()
-        publish(session.start())
+        val restored = loadRestorableSnapshot(model)
+        publish(session.start(restored))
         startTicker()
         engine.start(
             lifecycleOwner = lifecycleOwner,
             trackingModel = model,
             onSample = { sample -> publish(session.onSample(sample, SystemClock.uptimeMillis())) },
-            onReady = { publish(session.onCameraReady()) },
+            onReady = { publish(session.onCameraReady(SystemClock.uptimeMillis())) },
             onError = { message ->
                 stopTicker()
                 publish(session.fail(message))
@@ -462,6 +489,20 @@ class GazeOverlayService : Service(), BlurCapture.Listener {
             }
         )
         updateNotification()
+    }
+
+    private fun loadRestorableSnapshot(model: TrackingModel): CalibrationSnapshot? {
+        val stored = CalibrationProfileStore.load(this) ?: return null
+        val matches = stored.matches(
+            trackingModel = model,
+            calibrationPreset = session.currentPreset,
+            geometry = session.currentGeometry
+        )
+        if (!matches || !stored.isValid()) {
+            CalibrationProfileStore.clear(this)
+            return null
+        }
+        return stored.snapshot
     }
 
     private fun startTicker() {
@@ -485,7 +526,26 @@ class GazeOverlayService : Service(), BlurCapture.Listener {
         tickerJob = null
     }
 
+    private fun persistProfileIfNeeded(state: GazeState) {
+        if (state.profileRevision <= 0 || state.profileRevision == lastSavedProfileRevision) return
+        val snapshot = session.exportSnapshot() ?: return
+        val profile = CalibrationProfile(
+            trackingModel = trackingModel,
+            calibrationPreset = session.currentPreset,
+            widthPx = session.currentGeometry.widthPx,
+            heightPx = session.currentGeometry.heightPx,
+            edgeInsetX = session.currentGeometry.insetX,
+            edgeInsetY = session.currentGeometry.insetY,
+            cornerOffsetPx = session.currentGeometry.cornerOffsetPx,
+            snapshot = snapshot
+        )
+        if (CalibrationProfileStore.save(this, profile)) {
+            lastSavedProfileRevision = state.profileRevision
+        }
+    }
+
     private fun publish(state: GazeState) {
+        persistProfileIfNeeded(state)
         _state.value = state
         _calibrationProgress.value = state.progress
         val now = SystemClock.uptimeMillis()
@@ -656,14 +716,20 @@ class GazeOverlayService : Service(), BlurCapture.Listener {
         const val ACTION_STOP = "dev.animeshvarma.graeae.action.STOP_TRACKING"
         const val ACTION_STOP_OVERLAY = "dev.animeshvarma.graeae.action.STOP_OVERLAY"
         const val EXTRA_MODEL = "tracking_model"
+        const val EXTRA_PRESET = "calibration_preset"
         private const val CHANNEL_ID = "graeae_tracking"
         private const val NOTIF_ID = 1001
         private const val TICK_MS = 16L
 
-        fun startIntent(context: Context, model: TrackingModel): Intent =
+        fun startIntent(
+            context: Context,
+            model: TrackingModel,
+            preset: CalibrationPreset = CalibrationPreset.DEFAULT
+        ): Intent =
             Intent(context, GazeOverlayService::class.java)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_MODEL, model.name)
+                .putExtra(EXTRA_PRESET, preset.name)
 
         fun stopIntent(context: Context): Intent =
             Intent(context, GazeOverlayService::class.java).setAction(ACTION_STOP)
